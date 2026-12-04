@@ -1,0 +1,8 @@
+fastmcp>=2.0,<3
+yfinance>=0.2.50
+pandas>=2.2
+numpy>=2.0
+requests>=2.32
+python-dotenv>=1.0
+reportlab>=4.0
+pytest>=8.0

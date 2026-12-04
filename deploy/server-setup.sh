@@ -11,7 +11,7 @@ echo "== app folder: $APP   user: $ME"
 echo "== 1/7 system packages + India time zone (the 9:15 / 9:20 schedulers use the server clock)"
 sudo timedatectl set-timezone Asia/Kolkata
 sudo apt-get update -y
-sudo apt-get install -y python3 python3-venv python3-pip git sqlite3 nginx fonts-dejavu-core nodejs npm curl rsync
+sudo apt-get install -y python3 python3-venv python3-pip git sqlite3 nginx fonts-dejavu-core nodejs npm curl rsync cron
 
 echo "== 2/7 Python environment (MetaTrader5 is Windows-only and is skipped)"
 [ -d "$APP/.venv" ] || python3 -m venv "$APP/.venv"
@@ -77,6 +77,7 @@ if [ -f "$APP/app.db" ]; then sudo systemctl restart meridian; echo "   started"
   echo "   NOT started yet: copy app.db from your PC first (or start it empty: sudo systemctl start meridian)"; fi
 
 echo "== 7/7 daily database backup 02:30 IST (keeps 14 days in ~/backups)"
+sudo systemctl enable --now cron
 mkdir -p "$HOME/backups"
 CRON="30 2 * * * sqlite3 $APP/app.db \".backup '$HOME/backups/app-\$(date +\\%Y\\%m\\%d).db'\" && find $HOME/backups -name 'app-*.db' -mtime +14 -delete"
 ( crontab -l 2>/dev/null | grep -v 'meridian-backup' ; echo "$CRON # meridian-backup" ) | crontab -

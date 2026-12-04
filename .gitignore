@@ -1,13 +1,25 @@
-﻿.env
+# secrets and data - never in Git
+.env
 *.env
+.secret_key
 app.db
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
+
+# Cloudflare tunnel credentials / binary
+cloudflared*.exe
+cloudflared*.exe.exe
+.cloudflared/
+*.json.bak
+
+# build output, environments, logs
 node_modules/
 dist/
 .venv/
+venv/
 __pycache__/
+*.pyc
+logs/
 *.log
-cloudflared*.exe
-.cloudflared/
-*.json.bak

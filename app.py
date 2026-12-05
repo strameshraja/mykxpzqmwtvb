@@ -24,6 +24,7 @@ import sqlite3
 import sys
 import urllib.parse
 from datetime import datetime, timedelta, timezone
+from datetime import date as _sm_date
 
 from flask import Flask, request, jsonify, session, g, Response, redirect
 from flask_cors import CORS
@@ -7549,6 +7550,7 @@ TG_KINDS = {
     "l2d_signal": ("L2D Candle strategy entry signal (gold + 7 pairs)", "forex", "image"),
     "l2d_exit": ("L2D Candle strategy target / SL hit", "forex", "image"),
     "renewal": ("Subscription expired - renewal email sent to the user", "system", "image"),
+    "delta_gold": ("Gold (XAUT) options OI / PCR / max pain from Delta Exchange - every hour Mon-Fri", "forex", "text"),
     "test": ("Test messages", "system", "image"),
 }
 
@@ -9417,11 +9419,12 @@ def stk_plan():
         stocks = [s_ for s_ in stocks if s_["code"].upper() in only or s_["label"].upper() in only]
     warnings = [warn] if warn else []
     broker = state["broker"] or ""
-    if broker == "kite":
+    need_oi = request.args.get("oi", "1") != "0"     # 0 = only candle strategies (P.High / P.Low swept) or OI switched off: no option data at all
+    if broker == "kite" and need_oi:
         warnings.append("Zerodha Kite keeps no data for EXPIRED option contracts, so trade score 2 (open interest) can only be worked out for the current monthly expiry. "
                         "Days before it are tested with score 1 (the stock was in the Gap trade list). Connect ICICI Breeze to score older months.")
     months = len({x["date"][:7] for x in days})
-    est = len(stocks) * (1 + round(len(days) * 0.15) + months * 12)
+    est = len(stocks) * (1 + round(len(days) * 0.3) + (months * 12 if need_oi else 0))
     return jsonify({"days": days, "stocks": stocks, "broker": broker, "warnings": warnings, "start": start.isoformat(), "end": end.isoformat(), "est_calls": est})
 
 
@@ -9916,7 +9919,7 @@ def admin_strategies_export():
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
-    cols = [("#", None, 5), ("Category", "cat", 14), ("Strategy", "name", 26), ("Side", "side", 18), ("Entry", "entry", 70), ("Stop-loss", "sl", 45),
+    cols = [("#", None, 5), ("Active", "active", 11), ("Category", "cat", 14), ("Strategy", "name", 26), ("Applies to", "applies", 30), ("Side", "side", 18), ("Entry", "entry", 70), ("Stop-loss", "sl", 45),
             ("Target", "target", 45), ("Where it runs", "where", 36), ("Status", "status", 14), ("Notes", "extra", 45)]
     wb = Workbook()
     ws = wb.active
@@ -9935,7 +9938,7 @@ def admin_strategies_export():
         side = str(r.get("side") or "")
         tint = "FEE2E2" if "SELL" in side and "BUY" not in side else "DCFCE7" if "BUY" in side and "SELL" not in side else None
         for j, c in enumerate(ws[ws.max_row], 1):
-            c.alignment = Alignment(vertical="top", wrap_text=True, horizontal="center" if j in (1, 2, 4, 9) else "left")
+            c.alignment = Alignment(vertical="top", wrap_text=True, horizontal="center" if j in (1, 2, 3, 6, 11) else "left")
             c.border = box
             if tint:
                 c.fill = PatternFill("solid", fgColor=tint)
@@ -9943,7 +9946,10 @@ def admin_strategies_export():
                 c.font = Font(bold=True)
     for j, (_h, _k, w) in enumerate(cols, 1):
         ws.column_dimensions[get_column_letter(j)].width = w
-    ws.freeze_panes = "D2"
+    for row in ws.iter_rows(min_row=2, min_col=2, max_col=2):      # Active: green / red
+        for c in row:
+            c.font = Font(bold=True, color="15803D" if c.value == "ACTIVE" else "B91C1C")
+    ws.freeze_panes = "E2"
     ws.auto_filter.ref = ws.dimensions
     ws.row_dimensions[1].height = 26
     buf = BytesIO()
@@ -10064,11 +10070,12 @@ def _build_stock_workbook(body, trades):
         trows.append([i, t.get("date"), t.get("weekday"), t.get("stock"), t.get("setup"), t.get("side"), t.get("score"), t.get("oi_status"), t.get("oi_side"), num(t.get("oi_strike")), num(t.get("oi_lakh")),
                       num(t.get("oi_dist")), num(t.get("prev_open")), num(t.get("prev_close")), num(t.get("day_open")), num(t.get("gap_pct")), t.get("entry_time"), num(t.get("entry")),
                       num(t.get("sl")), t.get("sl_basis") or "", num(t.get("tp")), num(t.get("sl_pct")), num(t.get("qty")), t.get("exit_time"), num(t.get("exit")), t.get("exit_reason"), num(t.get("pnl_pct")),
-                      round(pnl, 2), num(t.get("pnl_r")), num(t.get("mfe_r")), num(t.get("mae_r")), num(t.get("hold_min")), "WIN" if pnl > 0 else "LOSS" if pnl < 0 else "FLAT", round(cum, 2)])
+                      round(pnl, 2), num(t.get("pnl_r")), num(t.get("mfe_r")), num(t.get("mae_r")), num(t.get("hold_min")), "WIN" if pnl > 0 else "LOSS" if pnl < 0 else "FLAT", round(cum, 2),
+                      num(t.get("tp1")), t.get("tp1_time") or "", num(t.get("sl_now")), t.get("trail_text") or ""])
     sheet("Trades", ["#", "Date", "Day", "Stock", "Setup", "Side", "Score", "OI data", "OI side", "Max-OI strike", "OI (lakh)", "OI distance % from prev close", "Prev open", "Prev close", "Day open",
                      "Gap %", "Entry time", "Entry", "SL", "SL basis", "Target", "SL distance %", "Qty", "Exit time", "Exit", "Exit reason", "P&L % of entry", "P&L (Rs)", "P&L (R)",
-                     "Best move (R)", "Worst move (R)", "Held (min)", "Result", "Cumulative P&L"], trows,
-          widths=[5, 12, 6, 14, 22, 7, 7, 12, 8, 11, 10, 12, 10, 10, 10, 10, 8, 10, 10, 10, 16, 10, 10, 8, 10, 10, 22, 10, 12, 9, 10, 10, 9, 8, 14], pnl_cols=(27, 28, 33))
+                     "Best move (R)", "Worst move (R)", "Held (min)", "Result", "Cumulative P&L", "TP1", "TP1 hit at", "Final SL", "SL moves (trailing)"], trows,
+          widths=[5, 12, 6, 14, 22, 7, 7, 12, 8, 11, 10, 12, 10, 10, 10, 10, 8, 10, 10, 10, 16, 10, 10, 8, 10, 10, 22, 10, 12, 9, 10, 10, 9, 8, 14, 10, 10, 10, 40], pnl_cols=(27, 28, 33))
     for row in wb["Trades"].iter_rows(min_row=2, min_col=27, max_col=27):
         for c in row:
             if isinstance(c.value, (int, float)):
@@ -12035,6 +12042,259 @@ def start_qp_tg_thread():
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
+# Gold options from Delta Exchange India (public API, no login): call / put open interest by strike for the XAUT options, the totals,
+# PCR and max pain - the numbers of india.delta.exchange › Markets › Analytics › Open Interest (XAUT). Sent as a text alert to the
+# Forex Telegram destinations every hour Monday - Friday (IST), within the hours set in Admin console › Telegram alerts.
+#   Max pain = the strike where the option buyers lose the most: min over K of  sum(call OI x max(0, K - strike)) + sum(put OI x max(0, strike - K)).
+# ---------------------------------------------------------------------------------------------------------------------------------
+DELTA_API = os.getenv("DELTA_API", "https://api.india.delta.exchange/v2")
+DELTA_GOLD_ASSET = os.getenv("DELTA_GOLD_ASSET", "XAUT")
+_DG = {"thread": None, "last": "", "err": "", "try": 0.0}
+
+
+def _dg_num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def delta_gold_fetch(asset=None):
+    """-> [{type: C|P, strike, expiry (date), oi_usd, oi, spot, symbol}] for the live options of the asset."""
+    import requests
+    asset = (asset or DELTA_GOLD_ASSET).upper()
+    url = f"{DELTA_API}/tickers"
+    hdr = {"Accept": "application/json", "User-Agent": "strameshraja/1.0"}
+    r = requests.get(url, params={"contract_types": "call_options,put_options", "underlying_asset_symbols": asset}, headers=hdr, timeout=25)
+    r.raise_for_status()
+    rows = (r.json() or {}).get("result") or []
+    if not rows:   # the filter was not taken: read every option ticker and keep this asset's
+        r = requests.get(url, params={"contract_types": "call_options,put_options"}, headers=hdr, timeout=40)
+        r.raise_for_status()
+        rows = (r.json() or {}).get("result") or []
+    out = []
+    for x in rows:
+        sym = str(x.get("symbol") or "")
+        m = re.match(r"^([CP])-([A-Z0-9]+)-([0-9.]+)-(\d{6})$", sym)
+        if not m or m.group(2) != asset:
+            continue
+        try:
+            exp = datetime.strptime(m.group(4), "%d%m%y").date()
+        except ValueError:
+            continue
+        ct = str(x.get("contract_type") or "")
+        typ = "C" if ct.startswith("call") else "P" if ct.startswith("put") else m.group(1)
+        strike = _dg_num(x.get("strike_price")) or float(m.group(3))
+        oi_usd = _dg_num(x.get("oi_value_usd"))
+        spot = _dg_num(x.get("spot_price"))
+        oi = _dg_num(x.get("oi"))
+        if oi_usd is None:
+            ov = _dg_num(x.get("oi_value"))
+            oi_usd = (ov * spot) if (ov is not None and spot) else 0.0
+        out.append({"type": typ, "strike": strike, "expiry": exp, "oi_usd": oi_usd or 0.0, "oi": oi, "spot": spot, "symbol": sym})
+    return out
+
+
+def delta_gold_chain(rows, expiry):
+    """Totals, PCR, max pain and the biggest strikes of one expiry."""
+    many = isinstance(expiry, (set, list, tuple, frozenset))
+    xs = [x for x in rows if (x["expiry"] in expiry if many else x["expiry"] == expiry)]
+    strikes = sorted({x["strike"] for x in xs})
+    c = {k: 0.0 for k in strikes}
+    p = {k: 0.0 for k in strikes}
+    for x in xs:
+        (c if x["type"] == "C" else p)[x["strike"]] += x["oi_usd"]
+    tc, tp = sum(c.values()), sum(p.values())
+    pain = None
+    if strikes and (tc or tp):
+        pain = min(strikes, key=lambda K: (sum(v * max(0.0, K - k) for k, v in c.items()) + sum(v * max(0.0, k - K) for k, v in p.items()), K))
+    spot = next((x["spot"] for x in xs if x["spot"]), None)
+    top = lambda d: [(k, v) for k, v in sorted(d.items(), key=lambda kv: -kv[1]) if v > 0][:3]
+    return {"expiry": expiry, "strikes": len(strikes), "calls": tc, "puts": tp, "pcr": (tp / tc) if tc else None, "max_pain": pain, "spot": spot,
+            "top_calls": top(c), "top_puts": top(p)}
+
+
+def _dg_m(v):
+    v = float(v or 0)
+    return f"${v / 1e6:,.2f}M" if v >= 1e6 else f"${v / 1e3:,.1f}K" if v >= 1e3 else f"${v:,.0f}"
+
+
+def _dg_k(k):
+    return f"{k:.0f}" if float(k).is_integer() else f"{k:.2f}"
+
+
+def delta_gold_text(asset=None):
+    """The Telegram text (plain), or raises when Delta returned nothing."""
+    asset = (asset or DELTA_GOLD_ASSET).upper()
+    rows = delta_gold_fetch(asset)
+    today = datetime.now(IST).date()
+    exps = sorted({x["expiry"] for x in rows if x["expiry"] >= today})
+    if not exps:
+        raise RuntimeError(f"Delta Exchange returned no live {asset} options")
+    ch = [delta_gold_chain(rows, e) for e in exps]
+    a = ch[0]
+    now = datetime.now(IST)
+    L = [f"GOLD ({asset}) options OI - Delta Exchange", f"{now.strftime('%a %d-%b-%Y %H:%M')} IST", ""]
+    if a["spot"]:
+        L.append(f"Spot: ${a['spot']:,.2f}")
+    L.append(f"Expiry: {a['expiry'].strftime('%d-%b-%Y')} (nearest, {a['strikes']} strikes)")
+    L.append(f"Total Calls OI: {_dg_m(a['calls'])}")
+    L.append(f"Total Puts OI : {_dg_m(a['puts'])}")
+    if a["pcr"] is not None:
+        L.append(f"PCR (puts/calls): {a['pcr']:.2f} " + ("- more puts" if a["pcr"] > 1 else "- more calls" if a["pcr"] < 1 else ""))
+    if a["max_pain"] is not None:
+        d = f" (spot {a['spot'] - a['max_pain']:+,.2f} from it)" if a["spot"] else ""
+        L.append(f"Max pain: {_dg_k(a['max_pain'])}{d}")
+    if a["top_calls"]:
+        L.append("Highest Call OI: " + " | ".join(f"{_dg_k(k)} {_dg_m(v)}" for k, v in a["top_calls"]))
+    if a["top_puts"]:
+        L.append("Highest Put OI : " + " | ".join(f"{_dg_k(k)} {_dg_m(v)}" for k, v in a["top_puts"]))
+    if len(ch) > 1:
+        L += ["", "Next expiries:"]
+        for b in ch[1:4]:
+            L.append(f"{b['expiry'].strftime('%d-%b')}: Calls {_dg_m(b['calls'])} | Puts {_dg_m(b['puts'])} | PCR {('%.2f' % b['pcr']) if b['pcr'] is not None else 'NA'} | Max pain {_dg_k(b['max_pain']) if b['max_pain'] is not None else 'NA'}")
+    L += ["", "Source: india.delta.exchange > Markets > Analytics > Open Interest"]
+    return "\n".join(L), ch
+
+
+def _dg_cfg():
+    try:
+        c = json.loads(_flag_get("delta_gold_cfg") or "{}")
+    except (TypeError, ValueError):
+        c = {}
+    on = c.get("on", True)
+    fh, th = int(c.get("from_h", 0)), int(c.get("to_h", 23))
+    return {"on": bool(on), "from_h": max(0, min(fh, 23)), "to_h": max(0, min(th, 23)), "asset": str(c.get("asset") or DELTA_GOLD_ASSET).upper()[:10]}
+
+
+def _dg_tick():
+    cfg = _dg_cfg()
+    if not cfg["on"]:
+        return "off"
+    now = datetime.now(IST)
+    if now.weekday() > 4 or not (cfg["from_h"] <= now.hour <= cfg["to_h"]) or now.minute > 20:
+        return "not now"
+    flag = f"dg_tg:{now.date().isoformat()} {now.hour:02d}"
+    if _flag_get(flag):
+        return "already sent"
+    if time.time() - _DG["try"] < 120:
+        return "waiting to retry"
+    _DG["try"] = time.time()
+    try:
+        text, _ch = delta_gold_text(cfg["asset"])
+    except Exception as exc:  # noqa: BLE001
+        _DG["err"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        print(f"[delta gold] {_DG['err']}", flush=True)
+        return "fetch failed"
+    ok, err = _tg_send(text, category="forex", card=False, kind="delta_gold")
+    if not ok:
+        _DG["err"] = str(err)[:200]
+        print(f"[delta gold] not sent: {err}", flush=True)
+        return "send failed"
+    _flag_put(flag, "1")
+    _DG["last"], _DG["err"] = now.strftime("%Y-%m-%d %H:%M"), ""
+    _flag_put("delta_gold_last", _DG["last"])
+    return "sent"
+
+
+def _dg_loop():
+    while True:
+        try:
+            _dg_tick()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[delta gold] {type(exc).__name__}: {exc}", flush=True)
+        time.sleep(30)
+
+
+def start_delta_gold_thread():
+    if os.getenv("DISABLE_SCHEDULER") == "1" or _DG["thread"] is not None:
+        return
+    t = threading.Thread(target=_dg_loop, name="delta-gold", daemon=True)
+    _DG["thread"] = t
+    t.start()
+
+
+_DG_CACHE = {"at": 0.0, "rows": None, "err": ""}
+
+
+def _dg_exp_labels(exps):
+    """Delta-style names: D1, D2 (daily), W1, W2 (weekly - Fridays), M1, M2 (monthly - the last Friday of a month)."""
+    out, n = [], {"D": 0, "W": 0, "M": 0}
+    for e in exps:
+        k = "M" if e.weekday() == 4 and (e + timedelta(days=7)).month != e.month else "W" if e.weekday() == 4 else "D"
+        n[k] += 1
+        out.append({"date": e.isoformat(), "label": f"{k}{n[k]} - Exp: {e.strftime('%d/%m/%y')}"})
+    return out
+
+
+@app.route("/api/delta/gold-oi")
+def delta_gold_oi_api():
+    """Gold (XAUT) option OI by strike from Delta Exchange for the MT5 gold chart: ?expiry=YYYY-MM-DD (default the nearest).
+    -> {spot, expiry, expiries, rows: [{strike, call, put}] ($ OI), calls, puts, pcr, max_pain}. Read at most once a minute."""
+    if not getattr(g, "user", None):
+        return jsonify({"error": "Please log in."}), 401
+    if _DG_CACHE["rows"] is None or time.time() - _DG_CACHE["at"] > 60:
+        try:
+            _DG_CACHE["rows"], _DG_CACHE["err"] = delta_gold_fetch(_dg_cfg()["asset"]), ""
+        except Exception as exc:  # noqa: BLE001
+            _DG_CACHE["err"] = f"Delta Exchange: {type(exc).__name__}: {str(exc)[:200]}"
+            if _DG_CACHE["rows"] is None:
+                return jsonify({"error": _DG_CACHE["err"]}), 502
+        _DG_CACHE["at"] = time.time()
+    rows = _DG_CACHE["rows"] or []
+    today = datetime.now(IST).date()
+    exps = sorted({x["expiry"] for x in rows if x["expiry"] >= today})
+    if not exps:
+        return jsonify({"error": "Delta Exchange returned no live gold options."}), 404
+    # ?expiry=all (default) | one date | several dates comma separated - like Delta's "All / D1 / W1" picker
+    want = str(request.args.get("expiry") or "all")
+    pick = {e for e in exps if e.isoformat() in want.split(",")}
+    sel = set(exps) if want == "all" or not pick else pick
+    exp = min(sel)
+    ch = delta_gold_chain(rows, sel)
+    by = {}
+    for x in rows:
+        if x["expiry"] in sel:
+            r = by.setdefault(x["strike"], {"strike": x["strike"], "call": 0.0, "put": 0.0})
+            r["call" if x["type"] == "C" else "put"] += x["oi_usd"]
+    return jsonify({"asset": _dg_cfg()["asset"], "spot": ch["spot"], "expiry": exp.isoformat(), "expiries": [e.isoformat() for e in exps],
+                    "expiry_list": _dg_exp_labels(exps), "selected": sorted(e.isoformat() for e in sel), "all": sel == set(exps),
+                    "rows": sorted(by.values(), key=lambda r: r["strike"]), "calls": ch["calls"], "puts": ch["puts"], "pcr": ch["pcr"],
+                    "max_pain": ch["max_pain"], "at": int(_DG_CACHE["at"]), "warning": _DG_CACHE["err"] or None})
+
+
+@app.route("/api/admin/delta-gold", methods=["GET", "POST"])
+def admin_delta_gold():
+    """GET -> settings + last send. POST {on, from_h, to_h} saves; {preview: true} returns the text now; {send: true} sends it now."""
+    if not g.user or g.user["role"] != "admin":
+        return jsonify({"error": "Admin only."}), 403
+    if request.method == "POST":
+        b = request.get_json(silent=True) or {}
+        if b.get("preview") or b.get("send"):
+            try:
+                text, ch = delta_gold_text(_dg_cfg()["asset"])
+            except Exception as exc:  # noqa: BLE001
+                return jsonify({"error": f"Delta Exchange: {type(exc).__name__}: {str(exc)[:200]}"}), 502
+            if b.get("send"):
+                ok, err = _tg_send(text, category="forex", card=False, kind="delta_gold")
+                if not ok:
+                    return jsonify({"error": err, "text": text}), 502
+            return jsonify({"text": text, "sent": bool(b.get("send"))})
+        c = _dg_cfg()
+        if "on" in b:
+            c["on"] = bool(b["on"])
+        for k in ("from_h", "to_h"):
+            if k in b:
+                try:
+                    c[k] = max(0, min(int(b[k]), 23))
+                except (TypeError, ValueError):
+                    pass
+        _flag_put("delta_gold_cfg", json.dumps(c))
+    c = _dg_cfg()
+    return jsonify({**c, "last": _flag_get("delta_gold_last") or "", "error": _DG["err"]})
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
 # India VIX for the "Nifty prediction with Vix" box (Index Trading + index back test): previous trading day's VIX close and NIFTY close.
 #   VR1 = C1 x VIX / (100 x sqrt(252)), VR2 = VR1 / 2; R1 = C1 + VR2, R2 = C1 + VR1, S1 = C1 - VR2, S2 = C1 - VR1  (C1 = NIFTY previous close)
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -13366,7 +13626,7 @@ except Exception as _mt5_exc:  # noqa: BLE001  (Linux / package missing / a brok
 _MT5_LOCK = threading.RLock()                      # the MT5 api is not thread safe
 _MT5_STATE = {"connected": False, "connected_at": None}
 _MT5_TF = {"M1": "TIMEFRAME_M1", "M5": "TIMEFRAME_M5", "M15": "TIMEFRAME_M15", "M30": "TIMEFRAME_M30",
-           "H1": "TIMEFRAME_H1", "H4": "TIMEFRAME_H4", "D1": "TIMEFRAME_D1"}
+           "H1": "TIMEFRAME_H1", "H4": "TIMEFRAME_H4", "D1": "TIMEFRAME_D1", "W1": "TIMEFRAME_W1", "MN1": "TIMEFRAME_MN1"}
 _MT5_GOLD_FIRST = ("XAUUSD", "GOLD", "XAUUSD.", "XAUUSDm", "XAUUSD.a", "GOLDm")
 
 
@@ -13547,7 +13807,7 @@ def mt5_candles():
     except ValueError:
         count = 200
     if not sym or not tf:
-        return jsonify({"error": "symbol and a valid timeframe (M1 M5 M15 M30 H1 H4 D1) are required"}), 400
+        return jsonify({"error": "symbol and a valid timeframe (M1 M5 M15 M30 H1 H4 D1 W1 MN1) are required"}), 400
     before = request.args.get("before")        # epoch seconds: the candles that END before this time (scrolling back to older dates)
     with _MT5_LOCK:
         _mt5.symbol_select(sym, True)
@@ -13583,7 +13843,7 @@ def mt5_candles():
 #        the close back inside = swept; a close beyond = broken.
 # No look-ahead: a swing exists only from the candle that confirms it; a break is read on that candle's close.
 # =====================================================================================================================
-STRX_TF_SEC = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
+STRX_TF_SEC = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800, "MN1": 2592000}
 STRX_STRATS = {
     "STR_scaling": {"label": "STR_scaling", "htf": "H4", "liq": "M15", "ent": "M1", "text": "4H swing · 15min liquidity · 1min entry", "sweep_bars": 32},
     "STR_Intraday": {"label": "STR_Intraday", "htf": "D1", "liq": "H4", "ent": "M5", "text": "Daily swing · 4H liquidity · 5min entry", "sweep_bars": 12},
@@ -14766,6 +15026,9 @@ def mt5_str_strategy():
         if not strat_active(STRX_STRAT_NAME[name]):
             out["deactivated"] = True
             out["state"] = "DEACTIVATED by the admin (Admin console › Strategies) - " + out["state"]
+        elif not strat_applies(STRX_STRAT_NAME[name], fx_group_of(sym)):
+            out["deactivated"] = True
+            out["state"] = "NOT APPLIED to this instrument group (Admin console › Strategies › Applies to) - " + out["state"]
         return jsonify(out)
     except Exception as exc:  # noqa: BLE001
         print(f"[str strategy] {name} {sym}: {type(exc).__name__}: {exc}", flush=True)
@@ -14909,7 +15172,7 @@ def _strx_scan_once(now=None):
         if not sym:
             continue
         for name, on in cfg["strategies"].items():
-            if not on or not strat_active(STRX_STRAT_NAME[name]):      # off in the scanner, or deactivated by the admin
+            if not on or not strat_applies(STRX_STRAT_NAME[name], fx_group_of(base)):   # off in the scanner, deactivated, or group not ticked
                 continue
             try:
                 r = strx_strategy(name, sym, tdo=False)
@@ -15014,6 +15277,52 @@ def strat_active(name):
     return _strat_active_map().get(name, True) is not False
 
 
+# ---- Admin console > Strategies > "Applies to": which instrument groups a strategy may trade (finer than Active).
+# NSE: Index / Stocks / Stock Option; Forex: the watchlist groups Commodity / Bitcoin / Currency / Indexes.
+STRAT_GROUPS = ["nse_index", "nse_stock", "nse_option", "fx_commodity", "fx_bitcoin", "fx_currency", "fx_indexes"]
+FX_GROUP_KEY = {"Commodity": "fx_commodity", "Bitcoin": "fx_bitcoin", "Currency": "fx_currency", "Indexes": "fx_indexes"}
+STRAT_GROUP_DEFAULT = {   # used until the admin saves a choice for the strategy
+    "STR_scaling (Forex · MT5)": ["fx_commodity", "fx_bitcoin", "fx_currency", "fx_indexes"],
+    "STR_Intraday (Forex · MT5)": ["fx_commodity", "fx_bitcoin", "fx_currency", "fx_indexes"],
+    "STR_SMT_5mins (Forex · MT5)": ["fx_commodity", "fx_bitcoin", "fx_currency", "fx_indexes"],
+    "CO2 10min to 1min (Gold · MT5)": ["fx_commodity"],
+    "L2D Candle strategy-Forex (MT5)": ["fx_commodity", "fx_currency"],
+}
+
+
+def _strat_groups_map():
+    try:
+        v = json.loads(_flag_get("strat_groups") or "{}")
+        return v if isinstance(v, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def strat_groups(name):
+    """The groups a strategy applies to: the admin's choice, else its default (None = no limit known)."""
+    m = _strat_groups_map()
+    if name in m and isinstance(m[name], list):
+        return [x for x in m[name] if x in STRAT_GROUPS]
+    return STRAT_GROUP_DEFAULT.get(name)
+
+
+def fx_group_of(sym):
+    """'fx_commodity' / 'fx_bitcoin' / 'fx_currency' / 'fx_indexes' for a watchlist instrument (broker or base name)."""
+    base = _fx_base_of(sym) if sym else ""
+    for gname, items in FX_WATCH:
+        if any(b == base for b, _lab, _al in items):
+            return FX_GROUP_KEY.get(gname)
+    return None
+
+
+def strat_applies(name, group):
+    """Active AND the instrument's group ticked under "Applies to" (an unknown group is not blocked)."""
+    if not strat_active(name):
+        return False
+    gs = strat_groups(name)
+    return gs is None or group is None or group in gs
+
+
 STRX_STRAT_NAME = {"STR_scaling": "STR_scaling (Forex · MT5)", "STR_Intraday": "STR_Intraday (Forex · MT5)", "STR_SMT_5mins": "STR_SMT_5mins (Forex · MT5)"}
 CO2_STRAT_NAME = "CO2 10min to 1min (Gold · MT5)"
 L2D_STRAT_NAME = "L2D Candle strategy-Forex (MT5)"
@@ -15024,7 +15333,26 @@ def strategies_active():
     """{name: false} for the strategies the admin switched off (anything not listed is active)."""
     if not getattr(g, "user", None):
         return jsonify({"error": "Please log in."}), 401
-    return jsonify({"active": _strat_active_map()})
+    return jsonify({"active": _strat_active_map(), "groups": _strat_groups_map(), "group_defaults": STRAT_GROUP_DEFAULT})
+
+
+@app.route("/api/admin/strategies/groups", methods=["POST"])
+def admin_strategies_groups():
+    """{name, groups: [...]} or {names: [...], groups} -> saves "Applies to"; returns the whole map."""
+    if not g.user or g.user["role"] != "admin":
+        return jsonify({"error": "Admin only."}), 403
+    b = request.get_json(silent=True) or {}
+    names = b.get("names") or ([b["name"]] if b.get("name") else [])
+    names = [str(x)[:120] for x in names if str(x).strip()][:100]
+    gs = [x for x in (b.get("groups") or []) if x in STRAT_GROUPS]
+    if not names:
+        return jsonify({"error": "name(s) required"}), 400
+    m = _strat_groups_map()
+    for n_ in names:
+        m[n_] = gs
+    _flag_put("strat_groups", json.dumps(m))
+    audit("strategy_groups", detail=(", ".join(names) + " -> " + (", ".join(gs) or "none"))[:180])
+    return jsonify({"groups": m})
 
 
 @app.route("/api/admin/strategies/active", methods=["POST"])
@@ -15171,6 +15499,316 @@ def mt5_str_backtest():
     if out.get("error"):
         return jsonify(out), 404
     return jsonify(out)
+
+
+# =====================================================================================================================
+# Back Test SMC Master (admin page): one chart for NSE stocks / indices (broker history) and MT5 instruments, the STR SMC
+# marking on any timeframe M1 ... MN1, an SMC summary across the timeframes, and a bar replay where nothing after the replay
+# cursor is used (only candles CLOSED by then: a higher-timeframe candle that is still forming at the cursor is left out).
+# NSE times are IST wall-clock written as UTC epoch (the same convention as MT5's "server time as UTC").
+# =====================================================================================================================
+SMCM_TFS = ["MN1", "W1", "D1", "H4", "H1", "M30", "M15", "M5", "M1"]
+_SMCM_NSE = {"M1": ("1minute", 1), "M5": ("5minute", 5), "M15": ("5minute", 15), "M30": ("30minute", 30), "H1": ("30minute", 60),
+             "H4": ("30minute", 240), "D1": ("1day", "D"), "W1": ("1day", "W"), "MN1": ("1day", "M")}
+_SMCM_CHUNK = {"1minute": 4, "5minute": 12, "30minute": 60, "1day": 900}          # calendar days per broker call (well under the row limits)
+_SMCM_PER_DAY = {"M1": 375, "M5": 75, "M15": 25, "M30": 13, "H1": 7, "H4": 2, "D1": 1, "W1": 0.2, "MN1": 0.046}
+_SMCM_MAX_DAYS = {"1minute": 40, "5minute": 200, "30minute": 900, "1day": 6000}
+_SMCM_SUM_COUNT = {"MN1": 120, "W1": 260, "D1": 400, "H4": 500, "H1": 600, "M30": 600, "M15": 600, "M5": 600, "M1": 600}
+
+
+def _smcm_epoch(ts):
+    ts = str(ts or "").replace("T", " ")[:19]
+    if len(ts) == 10:
+        ts += " 00:00:00"
+    return int(datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
+
+
+def _smcm_nse_base(code, exch, interval, d_from, d_to):
+    """Broker candles of one base interval between two dates, fetched in fixed (aligned) chunks so a finished chunk is cached for good."""
+    span, out = _SMCM_CHUNK[interval], []
+    today = datetime.now(IST).date()
+    broker = state.get("broker") or ""
+    k0, k1 = d_from.toordinal() // span, d_to.toordinal() // span
+    for k in range(k0, k1 + 1):
+        a, b = _sm_date.fromordinal(k * span), _sm_date.fromordinal(k * span + span - 1)
+        if a > today:
+            break
+
+        def load(a=a, b=b):
+            day_fmt = interval == "1day"
+            resp = state["breeze"].get_historical_data_v2(interval=interval, from_date=f"{a}T{'00:00' if day_fmt else '09:00'}:00.000Z",
+                                                          to_date=f"{b}T{'23:59' if day_fmt else '15:35'}:00.000Z",
+                                                          stock_code=code, exchange_code=exch, product_type="cash")
+            rows = (resp.get("Success") if isinstance(resp, dict) else None) or []
+            res = []
+            for r in rows:
+                try:
+                    res.append({"t": _smcm_epoch(r.get("datetime")), "open": float(r["open"]), "high": float(r["high"]), "low": float(r["low"]),
+                                "close": float(r["close"]), "volume": float(r.get("volume") or 0)})
+                except (KeyError, TypeError, ValueError):
+                    continue
+            return res
+        out.extend(_stk_cached(f"smcm:{broker}:{exch}:{code}:{interval}:{a}", b < today, load, ttl=60))
+    seen, res = set(), []
+    now_t = int(datetime.now(IST).replace(tzinfo=timezone.utc).timestamp())
+    for c in sorted(out, key=lambda x: x["t"]):
+        if c["t"] not in seen and c["t"] <= now_t:
+            seen.add(c["t"])
+            res.append(c)
+    return res
+
+
+def _smcm_bucket(rows, how):
+    """Merge base candles into the timeframe: minutes (from 09:15 IST), "W" (calendar week), "M" (calendar month), "D" (as is).
+    Every candle gets "e" = the time it closes (used to keep only closed candles in a replay)."""
+    out, cur = [], None
+    for r in rows:
+        dt = datetime.fromtimestamp(r["t"], timezone.utc)
+        if how == "D":
+            key, end = dt.date(), r["t"] + 86400
+        elif how == "W":
+            mon = dt.date() - timedelta(days=dt.weekday())
+            key, end = ("W", mon), int(datetime(mon.year, mon.month, mon.day, tzinfo=timezone.utc).timestamp()) + 7 * 86400
+        elif how == "M":
+            nm = _sm_date(dt.year + (dt.month == 12), dt.month % 12 + 1, 1)
+            key, end = ("M", dt.year, dt.month), int(datetime(nm.year, nm.month, nm.day, tzinfo=timezone.utc).timestamp())
+        else:
+            mins = dt.hour * 60 + dt.minute
+            b = max(0, mins - 555) // how
+            day0 = int(datetime(dt.year, dt.month, dt.day, tzinfo=timezone.utc).timestamp())
+            key, end = (dt.date(), b), min(day0 + (555 + (b + 1) * how) * 60, day0 + 930 * 60)
+        if key != cur:
+            cur = key
+            out.append({"t": r["t"], "open": r["open"], "high": r["high"], "low": r["low"], "close": r["close"], "volume": r.get("volume", 0), "e": end})
+        else:
+            c = out[-1]
+            c["high"], c["low"], c["close"] = max(c["high"], r["high"]), min(c["low"], r["low"]), r["close"]
+            c["volume"] = c.get("volume", 0) + r.get("volume", 0)
+    return out
+
+
+def smcm_candles(src, code, exch, tf, count, before=None):
+    """[{t, open, high, low, close, volume, e}] oldest first, `count` candles of tf ending before `before` (epoch) or now."""
+    if tf not in STRX_TF_SEC:
+        raise ValueError("bad timeframe")
+    if src == "mt5":
+        if not _MT5_STATE.get("connected"):
+            raise RuntimeError("MT5 is not connected (log in on the Forex page first).")
+        with _MT5_LOCK:
+            _mt5.symbol_select(code, True)
+            if before:
+                rates = _mt5.copy_rates_from(code, getattr(_mt5, _MT5_TF[tf]), datetime.fromtimestamp(int(before) - 1, timezone.utc).replace(tzinfo=None), count)
+            else:
+                rates = _mt5.copy_rates_from_pos(code, getattr(_mt5, _MT5_TF[tf]), 0, count)
+        out = []
+        for r in (rates if rates is not None else []):
+            t_ = int(r["time"])
+            if tf == "MN1":
+                d_ = datetime.fromtimestamp(t_, timezone.utc).date()
+                nm = _sm_date(d_.year + (d_.month == 12), d_.month % 12 + 1, 1)
+                e_ = int(datetime(nm.year, nm.month, nm.day, tzinfo=timezone.utc).timestamp())
+            else:
+                e_ = t_ + STRX_TF_SEC[tf]
+            if before and t_ >= int(before):
+                continue
+            out.append({"t": t_, "open": float(r["open"]), "high": float(r["high"]), "low": float(r["low"]), "close": float(r["close"]),
+                        "volume": float(r["tick_volume"]), "e": e_})
+        return out
+    if not state.get("breeze"):
+        raise RuntimeError("No broker is connected for NSE data (log in with Kite / Breeze / Kotak).")
+    interval, how = _SMCM_NSE[tf]
+    end_d = (datetime.fromtimestamp(int(before) - 1, timezone.utc).date() if before else datetime.now(IST).date())
+    days = int(count / _SMCM_PER_DAY[tf] * 7 / 5) + 6
+    if tf in ("W1", "MN1"):
+        days = int(count / _SMCM_PER_DAY[tf] * 7 / 5) + 40
+    days = min(days, _SMCM_MAX_DAYS[interval])
+    rows = _smcm_nse_base(code, exch, interval, end_d - timedelta(days=days), end_d)
+    if before:
+        rows = [r for r in rows if r["t"] < int(before)]
+    cs = _smcm_bucket(rows, how)
+    return cs[-count:]
+
+
+def _smcm_args():
+    src = "mt5" if str(request.args.get("src") or "") == "mt5" else "nse"
+    code = re.sub(r"[^A-Za-z0-9._#&-]", "", str(request.args.get("code") or ""))[:30]
+    exch = re.sub(r"[^A-Z]", "", str(request.args.get("exchange") or "NSE").upper())[:4] or "NSE"
+    tf = str(request.args.get("tf") or "M15").upper()
+    return src, code, exch, tf
+
+
+def _smcm_num(name, lo, hi, dflt):
+    try:
+        v = request.args.get(name)
+        return dflt if v in (None, "") else max(lo, min(int(float(v)), hi))
+    except ValueError:
+        return dflt
+
+
+@app.route("/api/smcm/candles")
+def smcm_candles_api():
+    """?src=nse|mt5&code=&exchange=&tf=M1..MN1&count=&before=epoch -> candles for the chart (scroll back with before)."""
+    bad = _mt5_admin()
+    if bad:
+        return bad
+    src, code, exch, tf = _smcm_args()
+    if not code or tf not in STRX_TF_SEC:
+        return jsonify({"error": "code and a timeframe (M1 M5 M15 M30 H1 H4 D1 W1 MN1) are required"}), 400
+    count, before = _smcm_num("count", 10, 6000, 400), _smcm_num("before", 0, 4102444800, 0) or None
+    try:
+        cs = smcm_candles(src, code, exch, tf, count, before)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": f"{type(exc).__name__}: {str(exc)[:200]}"}), 502
+    for c in cs:
+        c["time"] = datetime.fromtimestamp(c["t"], timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    dg = _strx_digits(code) if src == "mt5" else 2
+    return jsonify({"src": src, "code": code, "tf": tf, "digits": dg, "candles": cs, "no_more": bool(before) and not cs})
+
+
+def _smcm_closed(cs, upto):
+    return [c for c in cs if c.get("e", c["t"]) <= upto] if upto else cs
+
+
+@app.route("/api/smcm/chart")
+def smcm_chart_api():
+    """STR SMC marking (strx_analyze) for any source / timeframe. ?upto=epoch (replay): only the candles closed by then."""
+    bad = _mt5_admin()
+    if bad:
+        return bad
+    src, code, exch, tf = _smcm_args()
+    if not code or tf not in STRX_TF_SEC:
+        return jsonify({"error": "code and a timeframe are required"}), 400
+    count, upto = _smcm_num("count", 50, 3000, 800), _smcm_num("upto", 0, 4102444800, 0) or None
+    try:
+        cs = _smcm_closed(smcm_candles(src, code, exch, tf, count + (2 if upto else 0), upto + STRX_TF_SEC[tf] if upto else None), upto)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": f"{type(exc).__name__}: {str(exc)[:200]}"}), 502
+    if not cs:
+        return jsonify({"error": "No candles"}), 404
+    out = dict(strx_analyze(cs, keep=200))
+    out.update(symbol=code, timeframe=tf, upto=upto)
+    return jsonify(out)
+
+
+def smcm_summary_of(cs, tf):
+    """The SMC picture of one timeframe from strx_analyze: bias, last BOS / CHoCH, protected level, premium / discount,
+    nearest fresh order blocks / open liquidity / open FVGs around the last price."""
+    if len(cs) < 10:
+        return {"tf": tf, "error": f"only {len(cs)} candles"}
+    a = strx_analyze(cs, keep=200)
+    last = cs[-1]["close"]
+    ev = a["events"][-1] if a["events"] else None
+    obs = [b for b in a["obs"] if b["state"] == "fresh"]
+    dem = [b for b in obs if b["dir"] == "up" and b["hi"] <= last]
+    sup = [b for b in obs if b["dir"] == "down" and b["lo"] >= last]
+    liq = [x for x in a["liquidity"] if x["state"] == "open"]
+    bsl = [x for x in liq if x["side"] == "H" and x["price"] > last]
+    ssl = [x for x in liq if x["side"] == "L" and x["price"] < last]
+    fv = [g for g in a["fvgs"] if not g.get("end_t")]
+    rg = a.get("range")
+    sw = a["sweeps"][-1] if a["sweeps"] else None
+    pick = lambda xs, key: min(xs, key=key) if xs else None
+    d_ = pick(dem, lambda b: last - b["hi"])
+    s_ = pick(sup, lambda b: b["lo"] - last)
+    b_ = pick(bsl, lambda x: x["price"] - last)
+    l_ = pick(ssl, lambda x: last - x["price"])
+    ob_ = lambda b: {"hi": b["hi"], "lo": b["lo"], "t": b["t"], "event": b["event"], "fvg": b["fvg"]} if b else None
+    return {"tf": tf, "n": len(cs), "last": last, "last_t": cs[-1]["t"], "trend": a["trend"],
+            "bias": "Bullish" if a["trend"] == 1 else "Bearish" if a["trend"] == -1 else "Neutral",
+            "event": {"type": ev["type"], "dir": ev["dir"], "level": ev["level"], "t": ev["t"]} if ev else None,
+            "protected": a.get("protected"), "major_high": a.get("major_high"), "major_low": a.get("major_low"),
+            "range": rg, "zone": (None if not rg or "pos" not in rg else ("Premium" if rg["pos"] > 0.5 else "Discount")),
+            "demand": ob_(d_), "supply": ob_(s_),
+            "bsl": {"price": b_["price"], "kind": b_["kind"], "t": b_["from_t"]} if b_ else None,
+            "ssl": {"price": l_["price"], "kind": l_["kind"], "t": l_["from_t"]} if l_ else None,
+            "fvg_up": len([g for g in fv if g["dir"] == "up"]), "fvg_down": len([g for g in fv if g["dir"] == "down"]),
+            "sweep": {"side": sw["side"], "level": sw["level"], "t": sw["t"], "what": sw["what"]} if sw else None}
+
+
+@app.route("/api/smcm/summary")
+def smcm_summary_api():
+    """?src=&code=&exchange=&tfs=MN1,W1,D1,H4,H1,M15,M5&upto=epoch -> the SMC summary of every timeframe (+ the overall alignment)."""
+    bad = _mt5_admin()
+    if bad:
+        return bad
+    src, code, exch, _tf = _smcm_args()
+    if not code:
+        return jsonify({"error": "code is required"}), 400
+    tfs = [x for x in str(request.args.get("tfs") or "MN1,W1,D1,H4,H1,M15,M5").upper().split(",") if x in STRX_TF_SEC][:9]
+    upto = _smcm_num("upto", 0, 4102444800, 0) or None
+    rows = []
+    for tf in tfs:
+        try:
+            n = _SMCM_SUM_COUNT[tf]
+            cs = _smcm_closed(smcm_candles(src, code, exch, tf, n + (2 if upto else 0), upto + 1 if upto else None), upto)
+            rows.append(smcm_summary_of(cs, tf))
+        except Exception as exc:  # noqa: BLE001
+            rows.append({"tf": tf, "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+    ok = [r for r in rows if not r.get("error")]
+    bull, bear = sum(1 for r in ok if r["trend"] == 1), sum(1 for r in ok if r["trend"] == -1)
+    return jsonify({"src": src, "code": code, "upto": upto, "rows": rows, "bull": bull, "bear": bear, "n": len(ok),
+                    "overall": "Bullish" if bull > bear else "Bearish" if bear > bull else "Mixed"})
+
+
+@app.route("/api/smcm/strbt")
+def smcm_strbt_api():
+    """STR_scaling / STR_Intraday / STR_SMT_5mins candle-by-candle for one day on any source (strx_backtest; NSE uses broker history)."""
+    bad = _mt5_admin()
+    if bad:
+        return bad
+    src, code, exch, _tf = _smcm_args()
+    name, day = str(request.args.get("name") or ""), str(request.args.get("day") or "")
+    if not code or name not in STRX_STRATS or not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+        return jsonify({"error": "code, name and day are required"}), 400
+    if src == "nse" and STRX_STRATS[name].get("kind") == "smt":
+        return jsonify({"error": f"{name} needs a correlated MT5 pair (SMT): not available for NSE instruments."}), 400
+    if src == "mt5":
+        bad = _mt5_ready()
+        if bad:
+            return bad
+        rates = None
+    else:
+        rates = lambda s_, tf_, end_t, cnt: [{k: c[k] for k in ("t", "open", "high", "low", "close")} for c in smcm_candles("nse", s_, exch, tf_, cnt, end_t)]
+    try:
+        out = strx_backtest(name, code, day, rates=rates)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[smcm strbt] {name} {code} {day}: {type(exc).__name__}: {exc}", flush=True)
+        return jsonify({"error": f"{type(exc).__name__}: {str(exc)[:160]}"}), 500
+    if out.get("error"):
+        return jsonify(out), 404
+    out.pop("candles", None)
+    return jsonify(out)
+
+
+@app.route("/api/smcm/search")
+def smcm_search_api():
+    """?q= -> MT5 instruments (watchlist + broker symbols) and the NSE indices that match; NSE stocks are searched by the page."""
+    bad = _mt5_admin()
+    if bad:
+        return bad
+    q = re.sub(r"[^A-Za-z0-9._ &-]", "", str(request.args.get("q") or "")).strip().upper()[:20]
+    out = []
+    idx = [("NIFTY", "NSE", "NIFTY 50"), ("CNXBAN", "NSE", "BANKNIFTY"), ("NIFFIN", "NSE", "FINNIFTY"), ("NIFMID", "NSE", "MIDCPNIFTY"), ("BSESEN", "BSE", "SENSEX")]
+    for code, ex, lab in idx:
+        if not q or q in lab.replace(" ", "") or q in lab or q in code:
+            out.append({"src": "nse", "code": code, "exchange": ex, "label": lab, "kind": "Index"})
+    if _MT5_STATE.get("connected"):
+        seen = set()
+        for gname, items in FX_WATCH:
+            for base, lab, al in items:
+                if not q or q in base or q in lab.replace("/", "") or any(q in a for a in al):
+                    sym = _fx_broker_sym(base, al)
+                    if sym and sym not in seen:
+                        seen.add(sym)
+                        out.append({"src": "mt5", "code": sym, "exchange": "MT5", "label": lab, "kind": gname, "group": FX_GROUP_KEY.get(gname)})
+        if len(q) >= 2:
+            with _MT5_LOCK:
+                more = [x.name for x in (_mt5.symbols_get(f"*{q}*") or [])][:40]
+            for sym in sorted(more, key=len)[:15]:
+                if sym not in seen:
+                    seen.add(sym)
+                    out.append({"src": "mt5", "code": sym, "exchange": "MT5", "label": sym, "kind": "MT5", "group": fx_group_of(sym)})
+    return jsonify({"results": out[:30], "mt5": bool(_MT5_STATE.get("connected"))})
 
 
 @app.route("/api/mt5/positions")
@@ -16530,8 +17168,8 @@ def _co2_bot_tick():
     if not modes.get("bot"):
         _CO2_BOT["message"] = "BOT is off - managing open trades only"
         return
-    if not strat_active(CO2_STRAT_NAME):
-        _CO2_BOT["message"] = "Strategy deactivated in Admin console › Strategies - managing open trades only"
+    if not strat_applies(CO2_STRAT_NAME, "fx_commodity"):
+        _CO2_BOT["message"] = "Strategy deactivated / Commodity not ticked in Admin console › Strategies - managing open trades only"
         return
     paper_dest = modes.get("paper") or modes.get("both")
     real_dest = modes.get("real") or modes.get("both")
@@ -17856,7 +18494,7 @@ def _l2d_scan_one(base, p):
         else:
             out["last"] = info
         fresh = now_srv - tr["open_t"] < 3 * 3600          # never alert an old trade found when the scanner is switched on late
-        if fresh and not _flag_get(key) and strat_active(L2D_STRAT_NAME):
+        if fresh and not _flag_get(key) and strat_applies(L2D_STRAT_NAME, fx_group_of(base)):
             _flag_put(key, "entry")
             _l2d_alert_entry(base, tr, point)
         if not is_open and _flag_get(key) == "entry" and now_srv - tr["close_t"] < 12 * 3600:
@@ -19547,6 +20185,7 @@ if __name__ == "__main__":
     # For local development only:  set FLASK_DEBUG=1  (then  python app.py)
     start_daily_levels_scheduler()  # 09:15 IST daily-levels Telegram message
     start_qp_tg_thread()            # every 30 minutes 09:45 - 15:15 IST: Quick NIFTY prediction status to Telegram
+    start_delta_gold_thread()       # every hour Mon-Fri (IST): gold options OI / PCR / max pain from Delta Exchange to Telegram (Forex)
     _idx_start_collector()          # every 5 minutes of market hours: index OI around the ATM + CE/PE cross-over alerts
     start_guard_thread()            # REAL-trade SL/TP guard + max-loss watchdog
     start_summary_thread()          # 15:30 IST end-of-day Telegram summary (private chat, once a day)

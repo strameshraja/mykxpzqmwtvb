@@ -2329,6 +2329,67 @@ function atmPrevLine(title, atmCe, atmPe) {
   const v = src ? Number(src.dayClose) : NaN;
   return Number.isFinite(v) && v > 0 ? [{ price: v, label: `ATM Prev.close ${fmt2(v)}`, color: "#facc15", solid: true, noFit: true }] : [];
 }
+// OI change of ONE strike, broker style (Zerodha "OI Change"): green = PE OI, red = CE OI. The solid bar is the OI now;
+// a hatched cap = OI added over the window, a hollow cap = OI removed (the bar's height at the window start). Built from the
+// strike's OI points the chart already reads (live: today; back test: only up to the candle being replayed).
+const OI_CHG_WINS = [[5, "5m"], [15, "15m"], [30, "30m"], [60, "1h"], [0, "Day"]];
+const oiPtMin = (t) => { const m = String(t || "").replace("T", " ").match(/(\d{2}):(\d{2})/); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+function QuadOiChange({ points, strike, win, onWin, height = 300 }) {
+  const pts = (points || []).filter((p) => Number.isFinite(Number(p.call_lakh)) || Number.isFinite(Number(p.put_lakh)));
+  if (!pts.length) return null;
+  const last = pts[pts.length - 1], lastMin = oiPtMin(last.time);
+  let base = pts[0];
+  if (win > 0 && lastMin !== null) { const cut = lastMin - win; pts.forEach((p) => { const m = oiPtMin(p.time); if (m !== null && m <= cut) base = p; }); }
+  const v = (p, k) => (p[k] !== null && p[k] !== undefined && Number.isFinite(Number(p[k])) ? Number(p[k]) : null);
+  const bars = [["PE", v(last, "put_lakh"), v(base, "put_lakh"), "#16a34a", "pe"], ["CE", v(last, "call_lakh"), v(base, "call_lakh"), "#dc2626", "ce"]];
+  const top = Math.max(0.01, ...bars.flatMap((b) => [b[1] || 0, b[2] || 0])) * 1.08;
+  const W = 132, bw = 32, y0 = 6, H = Math.max(70, height - 150);   // tall: from under the header almost to the time axis
+  const yOf = (x) => y0 + H - (x / top) * H;
+  const fmtL = (x) => (x === null ? "—" : Math.abs(x) >= 100 ? (x / 100).toFixed(2) + "Cr" : x.toFixed(1) + "L");
+  return (
+    <div className="quad-oichg" data-testid="quad-oi-change" onPointerDown={(e) => e.stopPropagation()} title={`OI change of the ${strike} strike since ${String(base.time).slice(11, 16) || "the first reading"} (now ${String(last.time).slice(11, 16)}). Solid = OI now · hatched = added · hollow = removed.`}>
+      <div className="quad-oichg-head">
+        <b>OI chg {strike}</b>
+        <select value={win} onChange={(e) => onWin(Number(e.target.value))} data-testid="quad-oi-change-win" aria-label="OI change window">
+          {OI_CHG_WINS.map(([m, l]) => <option key={m} value={m}>{l}</option>)}
+        </select>
+      </div>
+      <svg width={W} height={H + y0 + 30} viewBox={`0 0 ${W} ${H + y0 + 30}`} style={{ display: "block" }}>
+        <defs>
+          {bars.map(([, , , col, id]) => (
+            <pattern key={id} id={"oichg-h-" + id} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="5" height="5" fill={col} fillOpacity="0.28" /><line x1="0" y1="0" x2="0" y2="5" stroke={col} strokeWidth="2.2" />
+            </pattern>
+          ))}
+        </defs>
+        <line x1="4" x2={W - 4} y1={y0 + H} y2={y0 + H} stroke="#94a3b8" strokeWidth="1" />
+        {bars.map(([lbl, cur, was, col, id], i) => {
+          const x = 18 + i * 56;
+          if (cur === null) return null;
+          const prev = was === null ? cur : was, solid = Math.min(cur, prev), up = cur > prev, d = cur - prev;
+          return (
+            <g key={lbl} data-testid={"quad-oi-change-" + id}>
+              <rect x={x} y={yOf(solid)} width={bw} height={Math.max(0, y0 + H - yOf(solid))} fill={col} />
+              {up && <rect x={x} y={yOf(cur)} width={bw} height={Math.max(0, yOf(prev) - yOf(cur))} fill={`url(#oichg-h-${id})`} stroke={col} strokeWidth="1" />}
+              {d < 0 && <rect x={x + 0.75} y={yOf(prev)} width={bw - 1.5} height={Math.max(0, yOf(cur) - yOf(prev))} fill="none" stroke={col} strokeWidth="1.5" />}
+              <text x={x + bw / 2} y={y0 + H + 11} textAnchor="middle" fontSize="9.5" fontWeight="800" fill={col} stroke="var(--oichg-halo, #fff)" strokeWidth="2.5" paintOrder="stroke">{lbl} {fmtL(cur)}</text>
+              <text x={x + bw / 2} y={y0 + H + 23} textAnchor="middle" fontSize="9.5" fontWeight="700" fill={d > 0 ? "#16a34a" : d < 0 ? "#dc2626" : "#64748b"} stroke="var(--oichg-halo, #fff)" strokeWidth="2.5" paintOrder="stroke">{d > 0 ? "+" : d < 0 ? "−" : ""}{fmtL(Math.abs(d))}</text>
+            </g>
+          );
+        })}
+      </svg>
+      <div className="quad-oichg-legend" data-testid="quad-oi-change-legend">
+        {[["#16a34a", "pe", "Put OI"], ["#dc2626", "ce", "Call OI"]].map(([col, id, lbl]) => (
+          <div key={id}>
+            <span className="sw" style={{ background: col }} />{lbl}
+            <span className="sw" style={{ background: `repeating-linear-gradient(135deg, ${col} 0 2px, ${col}47 2px 4px)` }} />Inc
+            <span className="sw" style={{ border: `1.5px solid ${col}` }} />Dec
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 function QuadChart({ title, inst, options, quote, sniper, expiry, onPick, tf = "5minute", onTf, height = 300, onHeight, simCandles = null, extraLines = null, note = null, lockNote = null, oiDate = null }) {
   const [ref, w] = useElementWidth(560);
   const qf = useContext(QuadFullCtx);
@@ -2362,6 +2423,8 @@ function QuadChart({ title, inst, options, quote, sniper, expiry, onPick, tf = "
   }, [simOi, oiData0, shownCandles]);
   const oiCross = oiData && oiData.crossovers ? oiData.crossovers : [];
   const [sentWin, setSentWin] = useState(readSentWin);
+  const [oiChgOn, setOiChgOn] = useState(() => lsGet("quadOiChg", "1") !== "0");
+  const [oiChgWin, setOiChgWin] = useState(() => { const v = Number(lsGet("quadOiChgWin", "15")); return OI_CHG_WINS.some(([m]) => m === v) ? v : 15; });
   const sent = oiData && oiOn && inst && inst.type !== "spot" ? oiSentiment(oiData.points, inst.type === "call", sentWin) : null;
   const lines = [];
   if (inst) {
@@ -2394,6 +2457,7 @@ function QuadChart({ title, inst, options, quote, sniper, expiry, onPick, tf = "
           </select>}
           {(liveSlots || simOi) && oiOn && inst && inst.type !== "spot" && <select className="quad-select" value={sentWin} onChange={(e) => { const v = Number(e.target.value); setSentWin(v); lsSet("sentWin", String(v)); }} title="Period over which the option price move and the opposite side's OI move (PE OI for a CE, CE OI for a PE) are compared for the market sentiment" data-testid="quad-sent-win">{SENT_WINS.map(([m, l]) => <option key={m} value={m}>{l}</option>)}</select>}
           {(liveSlots || simOi) && <button type="button" className={"interval-btn " + (oiOn ? "active" : "")} onClick={() => setOiOn((v) => !v)} title="Show the CE / PE open interest lines (lakhs, right-hand axis) with the cross-overs" data-testid="quad-oi-toggle">OI</button>}
+          {(liveSlots || simOi) && oiOn && inst && inst.type !== "spot" && <button type="button" className={"interval-btn " + (oiChgOn ? "active" : "")} onClick={() => setOiChgOn((v) => { lsSet("quadOiChg", v ? "0" : "1"); return !v; })} title="OI change bars of this strike (PE green, CE red): solid = OI now, hatched = added, hollow = removed over the chosen window" data-testid="quad-oi-change-toggle">OI chg</button>}
           {!simCandles && options.length > 0 && (
           <select className="quad-select" value={inst?.key || ""} onChange={(e) => onPick(e.target.value)} title="Show a different contract in this chart" data-testid="quad-pick">
             {options.map((o) => (
@@ -2426,6 +2490,9 @@ function QuadChart({ title, inst, options, quote, sniper, expiry, onPick, tf = "
         ) : (
           <CandlestickChart candles={shownCandles} width={w} height={height} levels={lines} fitLevels timeAxis daily={tf === "1day"} slots={simCandles ? SIM_SLOTS : liveSlots} padBelow={0.22} padAbove={0.05} yShift={yShift} oi={oiOn && oiData ? oiData : null}
             live={simCandles ? (shownCandles.length ? Number(shownCandles[shownCandles.length - 1].close) : null) : ltp} />
+        )}
+        {inst && inst.type !== "spot" && oiOn && oiChgOn && oiData && (oiData.points || []).length > 0 && (
+          <QuadOiChange points={oiData.points} strike={oiData.strike || inst.strike} win={oiChgWin} height={height} onWin={(v) => { setOiChgWin(v); lsSet("quadOiChgWin", String(v)); }} />
         )}
         {loading && candles.length === 0 && <div className="quad-loading"><Loader2 size={13} className="spin-icon" /> loading candles…</div>}
         {simCandles && candles.length === 0 && <div className="quad-loading" data-testid="sim-empty">Press Next or Simulate to start</div>}
@@ -6728,6 +6795,35 @@ function FnoOverview({ rows, isAdmin, onPick = null, selected = null, scanTags =
     tradSend(add, "Tradable stocks");
   };
   const removeTradable = (code) => saveTradable(tradableRef.current.filter((t) => t.code !== code));
+  // "Auto-alert 3/3": while ON and the market is open (Mon-Fri 9:00-15:35 IST), a shortlisted stock that reaches Final check 3/3
+  // moves to Tradable stocks by itself and its Telegram alert goes out - once per stock per day (removing it does not re-send it)
+  const [autoAlert, setAutoAlertRaw] = useState(() => lsGet((kp + "AutoAlert"), "0") === "1");
+  const setAutoAlert = (v) => { setAutoAlertRaw(v); lsSet((kp + "AutoAlert"), v ? "1" : "0"); };
+  const autoSentRef = useRef(null);
+  if (autoSentRef.current === null) { try { const o = JSON.parse(lsGet((kp + "AutoSent"), "null")); autoSentRef.current = o && o.day === istDay() && Array.isArray(o.codes) ? o.codes : []; } catch (_e) { autoSentRef.current = []; } }
+  const autoBusy = useRef(false);
+  useEffect(() => {
+    if (!autoAlert || autoBusy.current || !marketOpenIst()) return;
+    try { const o = JSON.parse(lsGet((kp + "AutoSent"), "null")); if (!o || o.day !== istDay()) autoSentRef.current = []; } catch (_e) { /* keep */ }
+    const have = new Set(tradableRef.current.map((t) => t.code)), sent = new Set(autoSentRef.current);
+    const add = [];
+    short.forEach((k) => {
+      if (have.has(k.code) || sent.has(k.code) || !passesFinal(k)) return;
+      const x = rowByCode[k.code];
+      const fc = fnoFinal(x, k.side || x.sideK);
+      if (!Number.isFinite(x.spot)) return;
+      add.push({ code: k.code, sym: k.sym, side: fc.side, entry: Number(x.spot.toFixed(2)), sl: fc.sl, tp: fc.tp, lo: x.putWall, hi: x.callWall, wallsOk: fc.wallsOk,
+        at: new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(11, 16), sent: false, auto: true });
+    });
+    if (!add.length) return;
+    autoBusy.current = true;
+    autoSentRef.current = [...autoSentRef.current, ...add.map((t) => t.code)];
+    lsSet((kp + "AutoSent"), JSON.stringify({ day: istDay(), codes: autoSentRef.current }));
+    tradableRef.current = [...tradableRef.current, ...add];
+    saveTradable(tradableRef.current);
+    setNote(`Auto-alert 3/3: ${add.map((t) => t.sym).join(", ")} reached Final check 3/3 - moved to Tradable stocks, sending the Telegram alert${add.length === 1 ? "" : "s"}...`);
+    Promise.resolve(tradSend(add, "Tradable stocks")).finally(() => { autoBusy.current = false; });
+  }, [autoAlert, short, rowByCode]);   // eslint-disable-line react-hooks/exhaustive-deps
   const shortShown = finalOnly ? short.filter(passesFinal) : short;
   // "Generate calls": while ON, every refresh scans the loaded stocks and moves the ones that qualify to the shortlist
   //   BUY : price % chg >= 1  and strike PCR > 1      SELL: price % chg <= -1 and strike PCR > 1   (strike PCR = the 9:20-9:30 value at the Max-OI strike)
@@ -7144,6 +7240,9 @@ function FnoOverview({ rows, isAdmin, onPick = null, selected = null, scanTags =
             <button type="button" className="interval-btn" disabled={!short.length} onClick={() => { try { navigator.clipboard.writeText(short.map((s) => s.sym).join(", ")); setNote("Shortlist names copied."); } catch (_e) { setNote(short.map((s) => s.sym).join(", ")); } }} data-testid={tid("fno-short-copy")}>Copy names</button>
             <label className="auto-row" style={{ fontWeight: 400, fontSize: 12 }} title="Show only the shortlisted stocks whose Final check is 3/3"><input type="checkbox" checked={finalOnly} onChange={(e) => { setFinalOnly(e.target.checked); lsSet((kp + "FinalOnly"), e.target.checked ? "1" : "0"); }} data-testid={tid("fno-short-final")} /><span>Final check 3/3 only ({short.filter(passesFinal).length})</span></label>
             <button type="button" className="interval-btn" disabled={!short.some(passesFinal)} onClick={moveTradable} data-testid={tid("fno-short-move-tradable")} title="Move the shortlisted stocks whose Final check is 3/3 to Tradable stocks (the Telegram alert goes out at once)">Move 3/3 to Tradable</button>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }} title="ON: while the market is open (Mon-Fri 9:00-15:35 IST) a shortlisted stock that reaches Final check 3/3 moves to Tradable stocks by itself and its Telegram alert goes out - once per stock per day. Works while this page is open.">
+              <input type="checkbox" checked={autoAlert} onChange={(e) => setAutoAlert(e.target.checked)} data-testid={tid("fno-auto-alert")} /> Auto-alert 3/3
+            </label>
             <button type="button" className="interval-btn" disabled={!short.length || xlBusy} onClick={() => downloadXl(short.map((k) => rowByCode[k.code]), "fno_shortlist", "Shortlist")} data-testid={tid("fno-short-download")} title="Download the shortlist (every column of the F&O overview) as an Excel file">Download</button>
             <button type="button" className="interval-btn" disabled={!short.length} onClick={saveShortList} data-testid={tid("fno-short-save")} title="Keep this shortlist in this browser so it can be loaded again today or on a following day">Save shortlist</button>
             <button type="button" className="interval-btn" disabled={!savedShort || !savedShort.items.length} onClick={loadShortList} data-testid={tid("fno-short-loadsaved")} title={savedShort ? `Saved on ${savedShort.day} at ${savedShort.at}: ${savedShort.items.map((k) => k.sym).join(", ")}` : "Nothing saved yet"}>Load saved shortlist{savedShort ? ` (${savedShort.items.length})` : ""}</button>
@@ -7380,12 +7479,13 @@ function IndexMenu({ onOpenBot, onOpenIdx }) {
 }
 
 // "Back Testing" (admin only): the header itself does nothing, it only opens the list of back test pages
-function BackTestMenu({ onOpenStock, onOpenIndex, onOpenStrategy }) {
+function BackTestMenu({ onOpenStock, onOpenIndex, onOpenStrategy, onOpenSmc }) {
   return (
     <DropMenu label="Back Testing" icon={<Target size={14} />} testid="bt-menu" items={[
       { key: "stk", testid: "menu-stk-bt", icon: <Target size={13} />, label: "Stock Back Testing", onClick: onOpenStock },
       { key: "sim", testid: "menu-sim", icon: <Play size={13} />, label: "Index Back testing", onClick: onOpenIndex },
       { key: "str", testid: "menu-str-bt", icon: <Layers size={13} />, label: "Strategy Back Test", onClick: onOpenStrategy },
+      { key: "smc", testid: "menu-smc-master", icon: <BarChart3 size={13} />, label: "Back Test SMC Master", onClick: onOpenSmc },
     ]} />
   );
 }
@@ -7660,6 +7760,7 @@ function IdxChart({ candles, tf, rows, atm, ltp, levels, events, show, onStrike 
                 {r.put && <rect x={W - m.r - pw} y={yc} width={pw} height={Math.max(1, hh)} fill="rgba(22,163,74,0.38)"><title>{`${r.strike} PE · OI ${(r.put.oi / 1e5).toFixed(2)} lakh${r.put.oi_change != null ? ` (change ${(r.put.oi_change / 1e5).toFixed(2)})` : ""}`}</title></rect>}
                 {band >= 16 && r.call && <text x={W - m.r - cw - 3} y={yc - 2} fontSize="9" textAnchor="end" fill="#b91c1c">{(r.call.oi / 1e5).toFixed(1)}</text>}
                 {band >= 16 && r.put && <text x={W - m.r - pw - 3} y={yc + 9} fontSize="9" textAnchor="end" fill="#15803d">{(r.put.oi / 1e5).toFixed(1)}</text>}
+                {band >= 9 && r.call && r.put && r.call.oi > 0 && <text {...(() => { const q = pcrPos(W - m.r, Math.max(cw, pw), 34); return { x: q.x, textAnchor: q.anchor }; })()} y={yc + 3} fontSize="9" fontWeight="700" fill={PCR_GOLD} stroke="rgba(255,255,255,0.8)" strokeWidth="2.5" paintOrder="stroke" data-testid="idx-strike-pcr"><title>{`${r.strike} PCR = PE OI / CE OI`}</title>{pcrFmt(r.put.oi / r.call.oi)}</text>}
               </g>
             );
           })}
@@ -7728,7 +7829,7 @@ function IdxChart({ candles, tf, rows, atm, ltp, levels, events, show, onStrike 
         {hc && <g pointerEvents="none"><rect x={m.l + iw / 2 - 215} y={m.t + 2} width={430} height={18} rx={4} style={{ fill: "#1e1b4b" }} stroke="rgba(199,210,254,0.7)" />
           <text data-testid="idx-hover" x={m.l + iw / 2} y={m.t + 15} textAnchor="middle" fontSize="11.5" fontFamily="monospace" style={{ fill: "#ffffff" }}>{String(hc.time).slice(0, 16)} · O {fmt2(hc.open)} H {fmt2(hc.high)} L {fmt2(hc.low)} C {fmt2(hc.close)}</text></g>}
         {ref !== null && ref >= lo && ref <= hi && <g><rect x={W - m.r} y={y(ref) - 8} width={m.r - 2} height={16} fill="#2563eb" /><text x={W - m.r + 4} y={y(ref) + 4} fontSize="10" fill="#fff">{ref.toFixed(ref > 1000 ? 0 : 2)}</text></g>}
-        <text x={W - m.r} y={m.t - 10} textAnchor="end" fontSize="10" fill="#64748b">{show.oi ? "OI bars: CE red (upper) · PE green (lower)" : ""}</text>
+        <text x={W - m.r} y={m.t - 10} textAnchor="end" fontSize="10" fill="#64748b">{show.oi ? "OI bars: CE red (upper) · PE green (lower)" : ""}{show.oi && oiRows.length ? <tspan fill={PCR_GOLD} fontWeight="700" data-testid="idx-pcr">{` · PCR ${pcrFmt(pcrOf(oiRows.reduce((t, r) => t + (r.put ? r.put.oi : 0), 0), oiRows.reduce((t, r) => t + (r.call ? r.call.oi : 0), 0)))}`}</tspan> : null}</text>
       </svg>
       <div data-testid="idx-cross-box" style={{ position: "absolute", right: m.r + 6, top: m.t + 4, maxWidth: 200, maxHeight: Math.max(60, Math.min(ih - 12, 200)), overflowY: "auto", background: "rgba(255,255,255,0.93)", color: "var(--c-0f172a)", border: "1px solid rgba(124,58,237,0.55)", borderRadius: 6, padding: "4px 6px", fontSize: 11, lineHeight: 1.35, zIndex: 2 }}>
         <div style={{ fontWeight: 700 }} className={crosses.length ? "oi-blink" : ""} data-testid="idx-cross-head">OI cross-overs {crosses.length ? `(${crosses.length})` : ""}</div>
@@ -8684,7 +8785,7 @@ function GapTradeList({ setupOff = {}, onToggleSetup = null, tradable, onPick, s
     return (grpOn.n50 && !!n50) || (grpOn.fno && !!fno);
   };
   const qq = q.trim().toLowerCase();
-  let rows = allRows.filter((row) => (!only2 || tradeScore(oiOf(row)) === 2) && inGroup(row.r)
+  let rows = allRows.filter((row) => (!only2 || (row.x && STK_NO_OI[row.x.strategy]) || tradeScore(oiOf(row)) === 2) && inGroup(row.r)
     && (setupF === "all" || row.setup === SETUP_FILTERS[setupF])
     && (!hideBlank || !!trigOf(row))
     && (!qq || `${row.r.label || ""} ${row.r.stock_code} ${row.r.company || ""}`.toLowerCase().includes(qq)));
@@ -8840,7 +8941,7 @@ function GapTradeList({ setupOff = {}, onToggleSetup = null, tradable, onPick, s
       {notes}
       {isAdmin && showHelp && <div className="wl-meta" style={{ marginBottom: 6 }} data-testid="gap-help">
         Stocks from the "Gap up tradable" and "Gap down tradable" tabs (entry price = previous day open) plus the three newer strategies, checked on the 5-minute candles exactly as in the back test:
-        P.High swept (SELL: today's high went above the previous high, then a 5-minute candle closed back below the previous close; SL = the sweep high; it is listed only while the price is below the previous open or close - above both it is not valid), P.Low swept (BUY, the mirror image) and
+        P.High swept (SELL, Case 1: a 5-minute close below the previous close and below the previous day's last 5-minute swing low (CHoCH), then a sweep of the previous high, entry when the price trades below the IDM - the low of the candle before the sweep's highest candle; SL = today's high, TP1 = today's recent low, TP2 = the next swing low), P.Low swept (BUY, the mirror image) and
         Trend continuation Up / Down (a move off the swing low / high of the last 5 sessions, first candle opening at its low / high, entry on the break of that candle until 11:00).
         A row without a time under "Entry triggered at" is still waiting for its entry. SL and TP conditions are not applied in the list.
         Trade score: 1 = in this list; 2 = also the highest-OI strike of this month's options (puts for BUY, calls for SELL) is within 1.5% of the strategy's own level (previous close for Gap and Trend, previous high for P.High, previous low for P.Low).
@@ -8878,8 +8979,8 @@ function GapTradeList({ setupOff = {}, onToggleSetup = null, tradable, onPick, s
                       <td data-testid="gt-gap" className={Number.isFinite(gp) ? (gp >= 0 ? "pos-up" : "pos-down") : ""}>{Number.isFinite(gp) ? `${gp >= 0 ? "+" : ""}${gp.toFixed(2)}%` : "—"}</td>
                     </>);
                   })()}
-                  <td className="watch-name" data-testid="gt-sl" title={x && x.basis ? `structure stop: ${x.basis}` : ""}>{x && Number.isFinite(x.slRef) ? x.slRef.toFixed(2) : "—"}</td>
-                  <td className="watch-name">—</td>
+                  <td className="watch-name" data-testid="gt-sl" title={x && x.basis ? `structure stop: ${x.basis}${x.trailTxt ? ` · stop moves: ${x.trailTxt}` : ""}` : ""}>{x && Number.isFinite(x.slRef) ? x.slRef.toFixed(2) : "—"}{x && Number.isFinite(x.slNow) && x.slNow !== x.slRef ? <b className="pos-up" data-testid="gt-sl-now"> → {x.slNow.toFixed(2)}</b> : null}</td>
+                  <td className="watch-name" data-testid="gt-tp" title={x && x.why ? x.why : ""}>{x && Number.isFinite(x.tp1) ? `${x.tp1.toFixed(2)} / ${Number.isFinite(x.tp2) ? x.tp2.toFixed(2) : "—"}` : "—"}</td>
                   <td><b className={tradeScore(oiRow) === 2 ? "pos-up" : ""}>{tradeScore(oiRow)}</b></td>
                   <td>{(() => {
                     const o = oiRow;
@@ -9150,6 +9251,13 @@ function strSmcStructure(candles, N = 3, MIN_GAP = 3) {
   return { swings, breaks, fibs, anchors };
 }
 const INDEX_OI_SPAN = 1000, INDEX_OI_STEP = 100; // index charts: the OI strikes shown are LTP ± 1000 points, every 100 (LTP 25000 -> 24000 … 26000)
+// PCR (put OI / call OI) in golden yellow on every OI bar chart
+const PCR_GOLD = "#e0a800";
+const pcrOf = (put, call) => (call > 0 ? put / call : null);
+const pcrFmt = (v) => (v == null ? "—" : v >= 100 ? v.toFixed(0) : v.toFixed(2));
+// where a strike's PCR is written: in the middle of its longer OI bar (bars grow to the left from xRight); a short bar gets it just left of the bar
+// lab = room taken by the strike number drawn at the right end of the bar (0 when it sits outside the bars)
+const pcrPos = (xRight, barW, lab = 0) => (barW - lab >= 30 ? { x: xRight - lab - (barW - lab) / 2, anchor: "middle" } : { x: xRight - Math.max(barW, lab) - 3, anchor: "end" });
 function OiCandleChart({ candles, rows: allRows, prev, width, height = 400, wanted, ltp, near, span = 0, intraday = false, tfLabel = "daily", structure = false }) {
   const [hov, setHov] = useState(null);   // { i: candle index, px, py } while the pointer is over the chart
   const centre = Number.isFinite(ltp) ? ltp : prev;
@@ -9316,7 +9424,6 @@ function OiCandleChart({ candles, rows: allRows, prev, width, height = 400, want
         );
       })}
       <text x={m.l + candleW / 2} y={H - 4} textAnchor="middle" fontSize="10" fill="#64748b">{intraday ? `Time (${tfLabel} candles)` : `Date (daily candles, last ${n} sessions)`}</text>
-      {hasRows && <rect x={W - m.r - oiW - 6} y={m.t} width={oiW + 6} height={ih} fill="#faf5ff" opacity="0.6" />}
       {hasRows && <line x1={W - m.r - oiW - 6} x2={W - m.r - oiW - 6} y1={m.t} y2={m.t + ih} stroke="#cbd5e1" strokeDasharray="2 3" />}
       {shown.map((r) => {
         const c = r.c ? r.c.oi / 1e5 : 0, p = r.p ? r.p.oi / 1e5 : 0;
@@ -9330,6 +9437,7 @@ function OiCandleChart({ candles, rows: allRows, prev, width, height = 400, want
             {isTopC && <text x={barX(c) - 4} y={yy - bh / 2 + 3} textAnchor="end" fontSize="9.5" fontWeight="700" fill={CE} data-testid="oi-top-ce">CE {c.toFixed(1)}L</text>}
             {isTopP && <text x={barX(p) - 4} y={yy + bh / 2 + 4} textAnchor="end" fontSize="9.5" fontWeight="700" fill={PE} data-testid="oi-top-pe">PE {p.toFixed(1)}L</text>}
             <text x={W - m.r + 4} y={yy + 3} fontSize={top ? 10 : 9} fill={top || isMax ? "#111827" : "#64748b"} fontWeight={top || isMax ? 700 : 400}>{r.strike}</text>
+            {bh >= 3 && c > 0 && p > 0 && <text {...(() => { const q = pcrPos(W - m.r, Math.max(W - m.r - barX(c), W - m.r - barX(p))); return { x: q.x, textAnchor: q.anchor }; })()} y={yy + 3} fontSize="8.5" fontWeight="700" fill={PCR_GOLD} stroke="#fff" strokeWidth="2.5" paintOrder="stroke" data-testid="oi-strike-pcr"><title>{`${r.strike} PCR = PE OI / CE OI`}</title>{pcrFmt(p / c)}</text>}
           </g>
         );
       })}
@@ -9337,6 +9445,7 @@ function OiCandleChart({ candles, rows: allRows, prev, width, height = 400, want
         <text x={W - m.r} y={m.t - 8} textAnchor="end" fontSize="10.5" fontWeight="700" data-testid="oi-totals">
           <tspan fill={CE}>CE {sumC.toFixed(1)}L</tspan><tspan fill="#64748b"> · </tspan><tspan fill={PE}>PE {sumP.toFixed(1)}L</tspan>
           <tspan fill="#64748b"> → </tspan><tspan fill={sumC > sumP ? CE : PE}>{sumC === sumP ? "equal" : sumC > sumP ? "CE OI higher" : "PE OI higher"}</tspan>
+          <tspan fill="#64748b"> · </tspan><tspan fill={PCR_GOLD} data-testid="oi-pcr">PCR {pcrFmt(pcrOf(sumP, sumC))}</tspan>
         </text>
       )}
       {Number.isFinite(ltp) && ltp >= lo && ltp <= hi && (
@@ -9494,7 +9603,7 @@ function wlFnoUniverse() {
   if (!WL_FNO_UNI.p) WL_FNO_UNI.p = api("/api/fno-universe").then((d) => { WL_FNO_UNI.list = d.stocks || []; WL_FNO_UNI.day = day; WL_FNO_UNI.p = null; return WL_FNO_UNI.list; }).catch(() => { WL_FNO_UNI.p = null; return []; });
   return WL_FNO_UNI.p;
 }
-function IntradayPicks({ rows, gapList = [], stratItems = [], onPick, selected, manual = [], manualPx = {}, onAddManual = null, onPickManual = null, manualSel = null }) {
+function IntradayPicks({ rows, gapList = [], stratItems = [], onPick, selected, manual = [], manualPx = {}, onAddManual = null, onPickManual = null, manualSel = null, onRemoveManual = null }) {
   const readTrad = (k) => { try { const o = JSON.parse(lsGet(k, "null")); return o && o.day === new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10) && Array.isArray(o.items) ? o.items : []; } catch (_e) { return []; } };
   const [trad, setTrad] = useState(() => ({ n50: readTrad("n50Tradable"), fno: readTrad("fnoTradable") }));
   useEffect(() => { const t = setInterval(() => setTrad({ n50: readTrad("n50Tradable"), fno: readTrad("fnoTradable") }), 4000); return () => clearInterval(t); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
@@ -9577,6 +9686,8 @@ function IntradayPicks({ rows, gapList = [], stratItems = [], onPick, selected, 
         .wlp-add-tag.cash { background: rgba(96,165,250,0.18); color: #93c5fd; }
         .wlp-add-co { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9ca3c7; font-size: 10.5px; }
         .wlp-add-plus { color: #facc15; font-weight: 800; }
+        .wl-man-x { margin-left: 8px; width: 22px; height: 22px; flex: 0 0 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; font-size: 15px; font-weight: 800; line-height: 1; color: #f87171; border: 1px solid rgba(248,113,113,0.5); cursor: pointer; }
+        .wl-man-x:hover, .wl-man-x:focus-visible { background: rgba(248,113,113,0.18); outline: none; }
       `}</style>
       <div className="wlp-box">
         <div className="wlp-grid" role="tablist" aria-label="Intraday Picks list" style={{ margin: 0, gap: 0, display: "grid" }}>
@@ -9630,6 +9741,11 @@ function IntradayPicks({ rows, gapList = [], stratItems = [], onPick, selected, 
                     <div className="watch-price">{Number.isFinite(ltp) ? ltp.toFixed(2) : "—"}</div>
                     {chg !== null && <div className={"watch-chg " + (chg >= 0 ? "up" : "down")}>{chg >= 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}{Math.abs(chg).toFixed(2)}%</div>}
                   </div>
+                  {x.man && onRemoveManual && (
+                    <span role="button" tabIndex={0} className="wl-man-x" title={`Remove ${x.sym} from Manually added`} aria-label={`Remove ${x.sym}`} data-testid={"wl-man-remove-" + x.sym}
+                      onClick={(e) => { e.stopPropagation(); onRemoveManual(x.code); }}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onRemoveManual(x.code); } }}>×</span>
+                  )}
                 </button>
               );
             })}
@@ -9649,7 +9765,7 @@ function ordinalDate(d = new Date()) {
   return `${n}${suf} ${p.month} ${p.year}`;
 }
 
-function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx, onOpenStockBt, onOpenStrBt, isAdmin = false, onOpenAnalyzer = null }) {
+function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx, onOpenStockBt, onOpenStrBt, onOpenSmc = null, isAdmin = false, onOpenAnalyzer = null, intraReq = null }) {
   const [wlTop, setWlTopRaw] = useState(() => (lsGet("wlTopV2", "picks") === "idx" ? "idx" : "picks"));   // "Intraday Picks" (default) | "Index & F&O"
   const setWlTop = (v) => { setWlTopRaw(v); lsSet("wlTopV2", v); };
   const [wlGroup, setWlGroupRaw] = useState(() => (["nifty50", "index", "fno"].includes(lsGet("wlGroup", "nifty50")) ? lsGet("wlGroup", "nifty50") : "nifty50"));
@@ -9739,6 +9855,23 @@ function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx,
   const [n50ChartRef, n50ChartW] = useElementWidth(760);
   // the NIFTY Today Overview has its OWN picked stock: a click there changes only its chart (and a click in the F&O Overview only that one)
   const [n50Pick, setN50Pick] = useState(null);
+  // nothing picked yet: show the day candles of the first NIFTY 50 stock of the Stock Analyzer "Top ranked" list (top 10),
+  // or - while that list is not ready - the first NIFTY 50 stock of the watchlist. Never overrides a stock you picked.
+  const n50Auto = useRef(false);
+  useEffect(() => {
+    if (n50Pick || n50Auto.current || !(rows || []).length) return;
+    n50Auto.current = true;          // one try per page visit (the watchlist refreshes every 2 s)
+    const first = rows[0];
+    const show = (w, why) => { if (w) setN50Pick((cur) => cur || { stock_code: w.stock_code, label: w.label || w.stock_code, ltp: px(w.ltp), prev_close: px(w.prev_close), exchange_code: "NSE", product_type: "cash", autoWhy: why }); };
+    api("/api/analyzer/ticker?scope=NIFTY50&n=10")
+      .then((d) => {
+        const byLabel = {};
+        (rows || []).forEach((w) => { byLabel[String(w.label || "").toUpperCase()] = w; byLabel[String(w.stock_code || "").toUpperCase()] = w; });
+        const it = (d.items || []).find((x) => byLabel[String(x.symbol || "").toUpperCase()]);
+        show(it ? byLabel[String(it.symbol).toUpperCase()] : first, it ? "Top ranked #1" : "first NIFTY 50 stock");
+      })
+      .catch(() => show(first, "first NIFTY 50 stock"));
+  }, [rows, n50Pick]);   // eslint-disable-line react-hooks/exhaustive-deps
   const [secFirst, setSecFirst] = useState("n50");   // which overview is shown first (follows the watchlist group clicked last)
   // the date beside "NIFTY Today Overview": today, or on a weekend / NSE holiday the last trading day (from the backend's holiday list)
   const [tradeDay, setTradeDay] = useState(null);
@@ -9790,6 +9923,27 @@ function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx,
     if (!r) { onOpenAnalyzer && onOpenAnalyzer(sym); return; }   // not on this screen: the Stock Analyzer, as before
     pickN50({ code: r.stock_code, sym: r.label || r.stock_code, spot: px(r.ltp), prev: px(r.prev_close) });
   };
+  // Stock Analyzer "Intraday view": a NIFTY 50 stock opens in the NIFTY Today Overview chart, an F&O stock in the F&O Overview
+  // chart (candles + OI), any other NSE stock in the same chart with its candles only
+  const [intraNote, setIntraNote] = useState("");
+  useEffect(() => {
+    if (!intraReq || !intraReq.sym) return;
+    const S = String(intraReq.sym).toUpperCase();
+    const scrollTo = (sel) => [150, 450].forEach((ms) => setTimeout(() => { try { const el = document.querySelector(sel); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (_e) { /* shown anyway */ } }, ms));
+    const r = (rows || []).find((w) => String(w.label || "").toUpperCase() === S || String(w.stock_code || "").toUpperCase() === S);
+    if (r) { pickN50({ code: r.stock_code, sym: r.label || r.stock_code, spot: px(r.ltp), prev: px(r.prev_close) }); setIntraNote(`${S} · NIFTY Today Overview chart`); scrollTo("[data-testid=n50-top-chart]"); return; }
+    wlFnoUniverse().then((uni) => {
+      const f = (uni || []).find((u) => String(u.symbol).toUpperCase() === S);
+      if (f) { pickFno({ code: f.code, sym: f.symbol }); setIntraNote(`${S} · F&O Overview chart (candles + OI)`); }
+      else {
+        setAzInline(null);
+        setFnoPick({ stock_code: S, label: S, ltp: undefined, prev_close: undefined, exchange_code: "NSE", product_type: "cash" });
+        setSelected(S);
+        setIntraNote(`${S} · not an F&O stock: candles only (no option OI)`);
+      }
+      scrollTo("[data-testid=fno-top-chart]");
+    });
+  }, [intraReq && intraReq.n]);   // eslint-disable-line react-hooks/exhaustive-deps
   const pickFno = (x) => {
     setAzInline(null);
     setFnoPick({ stock_code: x.code, label: x.sym, ltp: x.spot, prev_close: x.prev, exchange_code: "NSE", product_type: "cash" });
@@ -9912,7 +10066,7 @@ function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx,
   const toggleSetup = (name) => { if (stratOff(name)) return; setSetupOffRaw((p) => { const nx = { ...p, [name]: !p[name] }; lsSet("gtSetupOff", JSON.stringify(nx)); return nx; }); };
   const adminOff = useStratOff();
   // switched off here OR deactivated by the admin (Admin console › Strategies): hidden, no alert, no trade
-  const setupOff = useMemo(() => { const m = { ...setupOffUser }; FNO_STRATS.forEach((n) => { if (adminOff[n]) m[n] = true; }); return m; }, [setupOffUser, adminOff]);
+  const setupOff = useMemo(() => { const m = { ...setupOffUser }; FNO_STRATS.forEach((n) => { if (stratOff(n)) m[n] = true; }); return m; }, [setupOffUser, adminOff]);   // Active + Applies to (Stocks)
   const [fnoStatus, setFnoStatus] = useState({ busy: false, done: 0, total: 0 });
   const [fnoStats, setFnoStats] = useState({ adv: 0, dec: 0 });
   const [n50Status, setN50Status] = useState({ busy: false, done: 0, total: 0 });
@@ -9947,7 +10101,7 @@ function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx,
   // an alert (and, later, a bot order) needs score 2 AND the price having reached the entry price today ("Entry triggered at" not blank)
   const alertable = useMemo(() => score2.filter(({ r }) => !!entryTimes[r.stock_code]), [score2, entryTimes]);
   // P.High swept / P.Low swept / Trend continuation of the scanned list (alerts: PH and PL only; the bots take all three): same rule as the Gap alerts - trade score 2 AND an entry made ("Entry triggered at" not blank)
-  const stratAlertable = useMemo(() => (stratScan.items || []).filter((x) => !setupOff[x.setup] && x.status === "triggered" && !!x.entryTime && tradeScore(stratScan.oi[x.key]) === 2), [stratScan.items, stratScan.oi, setupOff]);
+  const stratAlertable = useMemo(() => (stratScan.items || []).filter((x) => !setupOff[x.setup] && x.status === "triggered" && !!x.entryTime && (STK_NO_OI[x.strategy] || tradeScore(stratScan.oi[x.key]) === 2)), [stratScan.items, stratScan.oi, setupOff]);   // P.High / P.Low swept: no OI score needed
   const stratTg = useMemo(() => stratAlertable.filter((x) => x.strategy === "PH" || x.strategy === "PL"), [stratAlertable]); // Telegram: P.High / P.Low swept
   // ---- stock bot: one trade per stock per day, only for score 2 + "Entry triggered at" set from the moment the switch was turned on ----
   const syncStockLedger = (all) => api("/api/trades/sync", { method: "POST", body: JSON.stringify({ trades: all }) }).catch(() => {});
@@ -10011,7 +10165,7 @@ function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx,
     return () => clearInterval(iv);
   }, []);
   const [tgNote, setTgNote] = useState("");
-  const sendStrat = (x) => api("/api/telegram/notify", { method: "POST", body: JSON.stringify({ type: "gap_signal", side: x.side, symbol: x.r.label || x.r.stock_code, price: x.entry, sl: x.slRef, target: null, strategy: x.strategy }) });
+  const sendStrat = (x) => api("/api/telegram/notify", { method: "POST", body: JSON.stringify({ type: "gap_signal", side: x.side, symbol: x.r.label || x.r.stock_code, price: x.entry, sl: x.slRef, target: Number.isFinite(x.tp2) ? x.tp2 : null, strategy: x.strategy }) });
   useEffect(() => {
     if (!tgOn || stratTg.length === 0 || !nseSessionOpen()) return;
     const dayKey = "gapAlerted:" + new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -10177,7 +10331,7 @@ function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx,
             </button>
           )}
           <IndexMenu onOpenBot={onOpenBot} onOpenIdx={onOpenIdx} />
-          {isAdmin && onOpenStockBt && <BackTestMenu onOpenStock={onOpenStockBt} onOpenIndex={onOpenSim} onOpenStrategy={onOpenStrBt} />}
+          {isAdmin && onOpenStockBt && <BackTestMenu onOpenStock={onOpenStockBt} onOpenIndex={onOpenSim} onOpenStrategy={onOpenStrBt} onOpenSmc={onOpenSmc} />}
           <button className="disconnect-btn" onClick={handleDisconnect} title="Disconnect and choose a broker again">
             <LogOut size={14} /> Disconnect <BrokerLogo broker={ACTIVE_BROKER} /><b>{brokerShort()}</b>
           </button>
@@ -10226,7 +10380,7 @@ function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx,
           </div>
           {wlTop === "picks" && <IntradayPicks rows={rows} gapList={[...tradable.up.map((r) => ({ code: r.stock_code, sym: r.label || r.stock_code, side: "BUY", why: "Gap trade list" })), ...tradable.down.map((r) => ({ code: r.stock_code, sym: r.label || r.stock_code, side: "SELL", why: "Gap trade list" }))]}
             stratItems={stratScan.items} selected={n50Pick ? n50Pick.stock_code : null}
-            manual={manual} manualPx={manualPx} onAddManual={addManual} onPickManual={openManual} manualSel={manualSel}
+            manual={manual} manualPx={manualPx} onAddManual={addManual} onPickManual={openManual} manualSel={manualSel} onRemoveManual={removeManual}
             onPick={(code, sym) => { const r = (rows || []).find((w) => w.stock_code === code || String(w.label || "").toUpperCase() === String(sym || "").toUpperCase()); pickN50({ code: r ? r.stock_code : code, sym: r ? (r.label || r.stock_code) : sym, spot: r ? px(r.ltp) : NaN, prev: r ? px(r.prev_close) : NaN }); setSecFirst("n50"); toTop("[data-testid=n50-page]"); }} />}
           {wlTop === "idx" && (<>
           <div className="wl-groups" role="tablist" aria-label="Watchlist group">
@@ -10309,6 +10463,8 @@ function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx,
               <div className="fno-top">
                 <div className="fno-top-pie fno-card"><FnoStatusPie adv={n50Stats.adv} dec={n50Stats.dec} n50 />{isAdmin && <GapPieTelegram scope="n50" />}</div>
                 <div className="fno-top-chart fno-card" ref={n50ChartRef} data-testid="n50-top-chart">
+                  {n50Pick && n50Pick.autoWhy && !(intraNote && /NIFTY Today/.test(intraNote)) && <div className="wl-meta" style={{ marginBottom: 4 }} data-testid="n50-auto-note">Shown by default: <b>{n50Pick.label}</b> ({n50Pick.autoWhy}) · click any NIFTY 50 stock to change</div>}
+                  {intraNote && /NIFTY Today/.test(intraNote) && <div className="wl-meta" style={{ marginBottom: 4 }} data-testid="intra-note">Opened from Stock Analyzer: <b>{intraNote}</b> <button type="button" className="link-btn" onClick={() => setIntraNote("")}>×</button></div>}
                   {n50Page && n50Row ? (
                     <GapOiChart code={n50Row.stock_code} label={n50Row.label || n50Row.stock_code}
                       side={px(n50Row.ltp) >= px(n50Row.prev_close) ? "put" : "call"}
@@ -10335,6 +10491,7 @@ function Dashboard({ sessionInfo, onDisconnect, onOpenBot, onOpenSim, onOpenIdx,
               <div className="fno-top">
                 <div className="fno-top-pie fno-card"><FnoStatusPie adv={fnoStats.adv} dec={fnoStats.dec} />{isAdmin && <GapPieTelegram />}</div>
                 <div className="fno-top-chart fno-card" ref={fnoChartRef} data-testid="fno-top-chart">
+                  {intraNote && !/NIFTY Today/.test(intraNote) && <div className="wl-meta" style={{ marginBottom: 4 }} data-testid="intra-note">Opened from Stock Analyzer: <b>{intraNote}</b> <button type="button" className="link-btn" onClick={() => setIntraNote("")}>×</button></div>}
                   {fnoPage && chartRow ? (
                     <GapOiChart code={chartRow.stock_code} label={chartRow.label || chartRow.stock_code}
                       side={(Number.isFinite(chartRow.gap) ? chartRow.gap > 0 : px(chartRow.ltp) >= px(chartRow.prev_close)) ? "put" : "call"}
@@ -10471,6 +10628,7 @@ const STK_DEFAULT_OPTS = {
   trailMode: "candles", trailPct: 0.5,                           // trailing style: behind the last N candles' low / high | a fixed % behind the best price reached
   optSell: false, optShiftPe: 1, optShiftCe: 1, optLots: 1, optLotMap: "", // option selling on score-2 trades: strikes above the max-OI strike (PE for BUY, CE for SELL), lots, lot-size overrides ("TCS=175, RELIANCE=500")
   breakeven: false, beAtR: 1,                                    // move the SL to the entry after +1R
+  case1Trail: true,                                              // P.High / P.Low swept: after TP1 the stop (already at the entry) trails behind every new 5-minute swing low (BUY) / high (SELL)
   skipFirst: false, eod: "15:15",                                // no entry before 9:30 | square-off time
   qtyMode: "fixed", qtyLow: 25, qtyHigh: 10, qtyLimit: 2000,     // fixed quantity: 25 below Rs 2000, 10 from Rs 2000 | or risk-based (riskRs / SL distance, limited by capital)
   riskRs: 1000, capital: 200000,
@@ -10478,6 +10636,8 @@ const STK_DEFAULT_OPTS = {
   trendUntil: "11:00", trendOlTol: 0.15, trendLook: 5, trendMovePct: 1, // Trend continuation: O=L / O=H first candle (tolerance %), swing look-back (sessions), minimum move off the swing (%), entries until 11:00
 };
 const STK_TICK = (v) => Math.round(v * 20) / 20;
+// strategies that use only the daily and 5-minute candles: no open interest, no option contract / expiry (never gated by trade score)
+const STK_NO_OI = { PH: true, PL: true };
 const STK_NAMES = { GAP: "Gap tradable", PH: "P.High swept", PL: "P.Low swept", TREND: "Trend continuation" };
 const STK_FAMILY = (setup) => (/^Gap/.test(setup) ? "GAP" : /^P\.High/.test(setup) ? "PH" : /^P\.Low/.test(setup) ? "PL" : "TREND");
 
@@ -10502,8 +10662,11 @@ function stockCandidates(rows, ix, o) {
   // P.Low swept the mirror image (not below both). today.close is the last price while the day is running.
   const backBelow = !Number.isFinite(today.close) || today.close < Math.max(prev.open, prev.close);
   const backAbove = !Number.isFinite(today.close) || today.close > Math.min(prev.open, prev.close);
-  if (on.PH !== false && today.high > prev.high && today.low < ref && backBelow) out.push({ strategy: "PH", setup: "P.High swept", side: "SELL", oiSide: "call", oiLevel: prev.high, gap: gapPct });
-  if (on.PL !== false && today.low < prev.low && today.high > ref && backAbove) out.push({ strategy: "PL", setup: "P.Low swept", side: "BUY", oiSide: "put", oiLevel: prev.low, gap: gapPct });
+  // Case 1 (Dec 2026): P.Low swept needs today's high above the previous close (a 5-minute close above it) and today's low below the previous low;
+  // P.High swept the mirror. The order of the moves is checked on the 5-minute candles (stkEntry). today.close is not used (no look-ahead).
+  void backBelow; void backAbove; void ref;
+  if (on.PH !== false && today.high > prev.high && today.low < prev.close) out.push({ strategy: "PH", setup: "P.High swept", side: "SELL", oiSide: "call", oiLevel: prev.high, gap: gapPct });
+  if (on.PL !== false && today.low < prev.low && today.high > prev.close) out.push({ strategy: "PL", setup: "P.Low swept", side: "BUY", oiSide: "put", oiLevel: prev.low, gap: gapPct });
   if (on.TREND !== false && ix > o.trendLook) {
     const win = rows.slice(ix - o.trendLook, ix);                       // the sessions before today
     const lo = Math.min(...win.map((r) => r.low)), hi = Math.max(...win.map((r) => r.high));
@@ -10513,6 +10676,73 @@ function stockCandidates(rows, ix, o) {
     if (hiAt < win.length - 1 && prev.close <= hi * (1 - m) && prev.close < prev.open && today.open <= prev.close * 1.002) out.push({ strategy: "TREND", setup: "Trend continuation Down", side: "SELL", oiSide: "call", oiLevel: prev.close, gap: gapPct });
   }
   return out;
+}
+
+// 5-minute swing highs / lows (fractal: 2 candles each side) -> [{ i, price, kind: "H" | "L" }]
+function stkSwings5(cs, n = 2) {
+  const out = [];
+  for (let i = n; i < (cs || []).length - n; i++) {
+    let hi = true, lo = true;
+    for (let k = 1; k <= n; k++) {
+      if (!(cs[i].h > cs[i - k].h && cs[i].h >= cs[i + k].h)) hi = false;
+      if (!(cs[i].l < cs[i - k].l && cs[i].l <= cs[i + k].l)) lo = false;
+    }
+    if (hi) out.push({ i, price: cs[i].h, kind: "H", t: cs[i].t });
+    if (lo) out.push({ i, price: cs[i].l, kind: "L", t: cs[i].t });
+  }
+  return out;
+}
+// P.Low swept (BUY) - Case 1, P.High swept (SELL) its mirror. On today's 5-minute candles, in this order:
+//   1. a 5-minute candle CLOSES above the previous day's close, and 2. a close above the previous day's most recent 5-minute swing high (CHoCH)
+//      (both before the sweep, in any order);
+//   3. then today's low goes below the previous day's low (the sweep);
+//   4. IDM = the high of the candle before the lowest candle of the sweep (it moves down with every new low); the entry is the first
+//      candle that trades above it (stop entry at the IDM, or the open when it opens above). No entry after o.sweepUntil.
+//   5. SL = today's low; TP1 = today's recent high (highest high before the entry); TP2 = the next swing high above TP1 (previous day's
+//      5-minute swings, else the previous day's high, else 2 x the TP1 distance). At TP1 the stop moves to the entry.
+// SELL mirrors every step (close below the previous close, close below the previous day's last 5-minute swing low, sweep of the previous high,
+// IDM = the low of the candle before the highest candle, SL = today's high, TP1 = today's low, TP2 = the next swing low below).
+function stkSweepCase1(sig, o, from, trace = null) {
+  const tr = (ev) => { if (trace) trace.push(ev); };
+  const buy = sig.side === "BUY", cs = sig.candles || [], prev = sig.prev, pcs = sig.prevCandles || null;
+  if (!pcs || pcs.length < 5) return { skip: "no 5-minute candles of the previous day (needed for its swing high / low)" };
+  const psw = stkSwings5(pcs);
+  const lastSw = [...psw].reverse().find((x) => x.kind === (buy ? "H" : "L"));
+  if (!lastSw) return { skip: `no 5-minute swing ${buy ? "high" : "low"} on the previous day` };
+  const choLvl = lastSw.price;
+  tr({ type: "levels", choch: choLvl, chochT: lastSw.t });
+  let closePc = false, choch = false, swept = false, k = -1, ext = buy ? Infinity : -Infinity;
+  for (let i = 0; i < cs.length; i++) {
+    const c = cs[i];
+    if (!swept) {
+      if (closePc && choch && (buy ? c.l < prev.low : c.h > prev.high)) { swept = true; k = i; ext = buy ? c.l : c.h; tr({ type: "sweep", i, price: ext }); if (k > 0) tr({ type: "idm", i, price: buy ? cs[k - 1].h : cs[k - 1].l }); continue; }
+      if (!closePc && (buy ? c.c > prev.close : c.c < prev.close)) { closePc = true; tr({ type: "closePc", i, price: c.c }); }
+      if (!choch && (buy ? c.c > choLvl : c.c < choLvl)) { choch = true; tr({ type: "choch", i, price: c.c }); }
+      continue;
+    }
+    // swept: a new extreme moves the IDM; otherwise a trade through the IDM is the entry
+    if (buy ? c.l < ext : c.h > ext) { ext = buy ? c.l : c.h; k = i; tr({ type: "sweep", i, price: ext, deeper: true }); if (k > 0) tr({ type: "idm", i, price: buy ? cs[k - 1].h : cs[k - 1].l }); }
+    const idm = k > 0 ? (buy ? cs[k - 1].h : cs[k - 1].l) : null;
+    if (idm === null || i === k) continue;
+    if (c.t >= o.sweepUntil) return { skip: `no trade through the IDM before ${o.sweepUntil}` };
+    if (c.t < from) continue;
+    if (buy ? c.h > idm : c.l < idm) {
+      const entry = buy ? Math.max(idm, c.o) : Math.min(idm, c.o);
+      const dayExt = buy ? Math.min(...cs.slice(0, i + 1).map((x) => x.l)) : Math.max(...cs.slice(0, i + 1).map((x) => x.h));
+      const tp1 = buy ? Math.max(...cs.slice(0, i).map((x) => x.h)) : Math.min(...cs.slice(0, i).map((x) => x.l));
+      if (buy ? !(tp1 > entry) : !(tp1 < entry)) return { skip: "TP1 (today's recent " + (buy ? "high" : "low") + ") is not beyond the entry" };
+      const beyond = psw.filter((x) => x.kind === (buy ? "H" : "L") && (buy ? x.price > tp1 : x.price < tp1)).map((x) => x.price);
+      let tp2 = beyond.length ? (buy ? Math.min(...beyond) : Math.max(...beyond)) : null, tp2From = "previous day 5-min swing";
+      if (tp2 === null && (buy ? prev.high > tp1 : prev.low < tp1)) { tp2 = buy ? prev.high : prev.low; tp2From = "previous day " + (buy ? "high" : "low"); }
+      if (tp2 === null) { tp2 = tp1 + (tp1 - entry); tp2From = "2 x TP1 distance"; }
+      return { e: i, entry, slRef: dayExt, atClose: false, basis: buy ? "today's low" : "today's high", tp1, tp2, tp2From, idm, choch: choLvl,
+        why: `close ${buy ? "above" : "below"} prev close ${fmt2(prev.close)} · CHoCH ${fmt2(choLvl)} (prev day swing ${lastSw.t}) · swept prev ${buy ? "low" : "high"} ${fmt2(buy ? prev.low : prev.high)} · IDM ${fmt2(idm)}` };
+    }
+  }
+  if (!closePc) return { skip: `no 5-minute close ${buy ? "above" : "below"} the previous close ${fmt2(prev.close)} before the sweep` };
+  if (!choch) return { skip: `no CHoCH: no close ${buy ? "above" : "below"} the previous day's last 5-minute swing ${buy ? "high" : "low"} ${fmt2(choLvl)} before the sweep` };
+  if (!swept) return { skip: `the previous ${buy ? "low" : "high"} ${fmt2(buy ? prev.low : prev.high)} was not swept after the CHoCH` };
+  return { skip: "the price has not traded through the IDM yet" };
 }
 
 // The entry of each strategy on the 5-minute candles -> { e: candle index, entry, slRef: structure stop (or null: use the SL option), atClose, basis }
@@ -10526,17 +10756,7 @@ function stkEntry(sig, o, from) {
     }
     return { skip: `price never came back to the entry price ${fmt2(entry)}` };
   }
-  if (strat === "PH" || strat === "PL") {
-    const ref = o.sweepRef === "open" ? prev.open : prev.close;
-    let swept = false, ext = buy ? Infinity : -Infinity;
-    for (let i = 0; i < cs.length; i++) {
-      const c = cs[i];
-      if (buy ? c.l < prev.low : c.h > prev.high) { swept = true; ext = buy ? Math.min(ext, c.l) : Math.max(ext, c.h); }
-      if (!swept || c.t < from || c.t >= o.sweepUntil) continue;
-      if (buy ? c.c > ref : c.c < ref) return { e: i, entry: c.c, slRef: ext, atClose: true, basis: buy ? "sweep low" : "sweep high" };
-    }
-    return { skip: `no ${buy ? "sweep of the previous low" : "sweep of the previous high"} followed by a close back ${buy ? "above" : "below"} the previous ${o.sweepRef}` };
-  }
+  if (strat === "PH" || strat === "PL") return stkSweepCase1(sig, o, from);
   // Trend continuation: the first 5-minute candle opens at its low (Up) / high (Down); the entry is its break
   const c0 = cs[0];
   if (!c0 || c0.t !== "09:15") return { skip: "no 09:15 candle" };
@@ -10570,12 +10790,17 @@ function runStockDay(sig, o) {
   dist = Math.abs(entry - sl0);
   if (!(dist > 0)) return { skip: "stop-loss distance is zero" };
   let tp = null;
-  if (o.tpMode === "r") tp = STK_TICK(entry + dir * dist * o.tpVal);
+  const fixedTp = en.tp2 != null;            // P.High / P.Low swept Case 1: the strategy's own targets (TP1 -> stop to the entry, TP2 = exit)
+  const tp1 = fixedTp ? STK_TICK(en.tp1) : null;
+  if (fixedTp) tp = STK_TICK(en.tp2);
+  else if (o.tpMode === "r") tp = STK_TICK(entry + dir * dist * o.tpVal);
   else if (o.tpMode === "pct") tp = STK_TICK(entry * (1 + (dir * o.tpVal) / 100));
   else if (o.tpMode === "dayOpen") { tp = dir * (sig.open - entry) > 0 ? STK_TICK(sig.open) : null; }
   const qty = o.qtyMode === "risk" ? Math.floor(Math.min(o.riskRs / dist, o.capital / entry)) : entry >= o.qtyLimit ? o.qtyHigh : o.qtyLow;
   if (!(qty >= 1)) return { skip: "quantity would be 0" };
   let curSl = sl0, trailed = false, mfe = 0, mae = 0, best = entry, exit = null, reason = "", exitT = "", exitIdx = e;
+  let tp1Hit = false, tp1T = "";
+  const trail = [];                         // stop moves: [{ t: candle the new stop applies from (after it closed), sl, why }]
   const start = en.atClose ? e + 1 : e; // an entry made at a candle's close is managed from the next candle
   for (let j = start; j < cs.length; j++) {
     const c = cs[j], first = j === start && !en.atClose; // the candle of a level entry: only the stop counts, no target / trailing in it
@@ -10589,12 +10814,29 @@ function runStockDay(sig, o) {
     if (tp != null && (buy ? c.h >= tp : c.l <= tp)) { exit = (buy ? c.o > tp : c.o < tp) ? c.o : tp; reason = "Target hit"; exitT = c.t; exitIdx = j; mfe = Math.max(mfe, (dir * (exit - entry)) / dist); break; }
     mfe = Math.max(mfe, (dir * ((buy ? c.h : c.l) - entry)) / dist);
     best = buy ? Math.max(best, c.h) : Math.min(best, c.l);
-    if (o.breakeven && !trailed && mfe >= o.beAtR) { curSl = STK_TICK(entry); trailed = true; }
-    if (o.tpMode === "trail" && dir * (best - entry) >= (entry * o.trailStart) / 100) { // trailing stop: behind the last N candles' low (BUY) / high (SELL)
+    if (fixedTp && !tp1Hit && (buy ? c.h >= tp1 : c.l <= tp1)) {   // TP1 reached: stop to the entry
+      tp1Hit = true; tp1T = c.t;
+      if (dir * (STK_TICK(entry) - curSl) > 0) { curSl = STK_TICK(entry); trail.push({ t: c.t, sl: curSl, why: "TP1 reached: stop to entry" }); }
+      trailed = true;
+    }
+    // after TP1: trail behind each new 5-minute swing low (BUY) / high (SELL) made after the entry. The swing at i is known only when
+    // candle i + 2 has closed (2 candles on its right), so it is checked at the close of candle j = i + 2 and used from the next candle.
+    if (fixedTp && tp1Hit && o.case1Trail !== false && j - 2 > e) {
+      const i = j - 2, x = cs[i];
+      const sw = buy
+        ? x.l < cs[i - 1].l && x.l < cs[i - 2].l && x.l <= cs[i + 1].l && x.l <= cs[i + 2].l
+        : x.h > cs[i - 1].h && x.h > cs[i - 2].h && x.h >= cs[i + 1].h && x.h >= cs[i + 2].h;
+      if (sw) {
+        const ns = STK_TICK(buy ? x.l : x.h);
+        if (dir * (ns - curSl) > 0) { curSl = ns; trail.push({ t: c.t, sl: ns, why: `swing ${buy ? "low" : "high"} ${x.t}` }); }
+      }
+    }
+    if (o.breakeven && !trailed && mfe >= o.beAtR) { curSl = STK_TICK(entry); trailed = true; trail.push({ t: c.t, sl: curSl, why: `+${o.beAtR}R: stop to entry` }); }
+    if (!fixedTp && o.tpMode === "trail" && dir * (best - entry) >= (entry * o.trailStart) / 100) { // trailing stop: behind the last N candles' low (BUY) / high (SELL)
       const lastN = cs.slice(Math.max(e + 1, j - o.trailCandles + 1), j + 1);
       if (o.trailMode === "pct" || lastN.length) {
         const ns = o.trailMode === "pct" ? STK_TICK(best - (dir * entry * o.trailPct) / 100) : STK_TICK(buy ? Math.min(...lastN.map((x) => x.l)) : Math.max(...lastN.map((x) => x.h)));
-        if (dir * (ns - curSl) > 0) { curSl = ns; trailed = true; }
+        if (dir * (ns - curSl) > 0) { curSl = ns; trailed = true; trail.push({ t: c.t, sl: ns, why: o.trailMode === "pct" ? `${o.trailPct}% behind the best price` : `last ${o.trailCandles} candles' ${buy ? "low" : "high"}` }); }
       }
     }
   }
@@ -10605,9 +10847,10 @@ function runStockDay(sig, o) {
       key: `${sig.code}|${sig.date}|${sig.setup}`, date: sig.date, weekday: sig.weekday, stock: sig.label || sig.code, code: sig.code, setup: sig.setup, side: sig.side, score: sig.score, oi_status: sig.oiStatus,
       oi_side: sig.oi ? (sig.oi.side === "put" ? "PE" : "CE") : "", oi_strike: sig.oi ? sig.oi.strike : null, oi_lakh: sig.oi ? sig.oi.oi_lakh : null, oi_dist: sig.oi ? sig.oi.distance_pct : null,
       prev_open: prev.open, prev_high: prev.high, prev_low: prev.low, prev_close: prev.close, day_open: sig.open, gap_pct: Math.round(sig.gap * 100) / 100,
-      entry_time: cs[e].t, entry: Math.round(entry * 100) / 100, sl: sl0, sl_basis: en.basis || "", tp, sl_pct: Math.round((dist / entry) * 10000) / 100, qty, exit_time: exitT, exit: Math.round(exit * 100) / 100, exit_reason: reason,
+      entry_time: cs[e].t, entry: Math.round(entry * 100) / 100, sl: sl0, sl_basis: en.basis || "", tp, tp1, tp_basis: fixedTp ? `TP1 today's recent ${buy ? "high" : "low"} · TP2 ${en.tp2From}` : "", setup_why: en.why || "", sl_pct: Math.round((dist / entry) * 10000) / 100, qty, exit_time: exitT, exit: Math.round(exit * 100) / 100, exit_reason: reason,
       pnl: Math.round(move * qty * 100) / 100, pnl_r: Math.round((move / dist) * 1000) / 1000, pnl_pct: move / entry,
       mfe_r: Math.round(mfe * 100) / 100, mae_r: Math.round(mae * 100) / 100, hold_min: (exitIdx - e) * 5, trailed,
+      tp1_hit: tp1Hit, tp1_time: tp1T, sl_now: curSl, trail, trail_text: trail.map((x) => `${x.t} → ${x.sl.toFixed(2)}`).join(" · "),
     },
   };
 }
@@ -10618,7 +10861,7 @@ function runStockSet(signals, o) {
   const on = o.strategies || {};
   for (const sg of signals) {
     if (on[sg.strategy || "GAP"] === false) continue;
-    if (sg.score < minScore) continue;
+    if (!STK_NO_OI[sg.strategy] && sg.score < minScore) continue;   // P.High / P.Low swept: candles only, never gated by the OI score
     if (o.side === "buy" && sg.side !== "BUY") continue;
     if (o.side === "sell" && sg.side !== "SELL") continue;
     if (!sg.candles || !sg.candles.length) { skipped.push({ date: sg.date, stock: sg.label || sg.code, text: "no 5-minute candles for this day" }); continue; }
@@ -10755,23 +10998,24 @@ const stkUnpackC = (a) => (a ? a.map((x) => ({ t: x[0], o: x[1], h: x[2], l: x[3
 function stkPackStock(sigs, issues) {
   const days = {};
   const out = sigs.map((s) => {
-    const { candles, leg, ...r } = s;
+    const { candles, prevCandles, leg, ...r } = s;
     if (candles && !days[s.date]) days[s.date] = stkPackC(candles);
-    return { ...r, hasC: candles ? 1 : 0, leg: leg ? { ...leg, candles: stkPackC(leg.candles) } : null };
+    if (prevCandles && s.prev && s.prev.date && !days[s.prev.date]) days[s.prev.date] = stkPackC(prevCandles);
+    return { ...r, hasC: candles ? 1 : 0, hasPC: prevCandles ? 1 : 0, leg: leg ? { ...leg, candles: stkPackC(leg.candles) } : null };
   });
   return { sigs: out, days, issues };
 }
 function stkUnpackStock(p) {
   const days = {};
   Object.keys(p.days || {}).forEach((d) => { days[d] = stkUnpackC(p.days[d]); });
-  const sigs = (p.sigs || []).map((s) => { const { hasC, leg, ...r } = s; return { ...r, candles: hasC ? days[s.date] || null : null, leg: leg ? { ...leg, candles: stkUnpackC(leg.candles) } : null }; });
+  const sigs = (p.sigs || []).map((s) => { const { hasC, hasPC, leg, ...r } = s; return { ...r, candles: hasC ? days[s.date] || null : null, prevCandles: hasPC && s.prev ? days[s.prev.date] || null : null, leg: leg ? { ...leg, candles: stkUnpackC(leg.candles) } : null }; });
   return { sigs, issues: p.issues || [] };
 }
 
 // ---- live scanner: the SAME strategy functions as the back test (stockCandidates / stkEntry), evaluated on today's candles
 // bars = completed daily candles up to the previous session (oldest first); today = {open, high, low, close} so far; candles = today's 5-minute candles
 // ({t, o, h, l, c, live}). Returns every P.High swept / P.Low swept / Trend continuation setup of the stock: "triggered" (entry made) or "waiting".
-function stkLiveSetups(bars, today, candles, o) {
+function stkLiveSetups(bars, today, candles, o, prevCandles = null) {
   const out = [];
   if (!bars || !bars.length || !today || !Number.isFinite(today.open) || !Number.isFinite(today.high) || !Number.isFinite(today.low)) return out;
   const prev = bars[bars.length - 1];
@@ -10783,9 +11027,15 @@ function stkLiveSetups(bars, today, candles, o) {
     const trend = su.strategy === "TREND";
     const cs = trend ? candles || [] : closed;
     if (trend && (!cs.length || cs[0].live)) continue; // the first candle must have closed
-    const sig = { ...su, prev, open: today.open, candles: cs };
+    const sig = { ...su, prev, open: today.open, candles: cs, prevCandles };
     const en = stkEntry(sig, o, o.skipFirst ? "09:30" : "09:15");
-    if (!en.skip) { out.push({ ...su, prev, status: "triggered", entry: en.entry, entryTime: cs[en.e].t, slRef: en.slRef, basis: en.basis }); continue; }
+    if (!en.skip) {
+      // the stop as the back test would hold it now (TP1 -> entry, then the 5-minute swing trail), from the same runStockDay
+      let slNow = null, trailTxt = "";
+      if (!trend && en.tp2 != null) { const rd = runStockDay(sig, o); if (rd.trade) { slNow = rd.trade.sl_now; trailTxt = rd.trade.trail_text; } }
+      out.push({ ...su, prev, status: "triggered", entry: en.entry, entryTime: cs[en.e].t, slRef: en.slRef, basis: en.basis, tp1: en.tp1 ?? null, tp2: en.tp2 ?? null, why: en.why || "", slNow, trailTxt });
+      continue;
+    }
     const last = cs.length ? cs[cs.length - 1].t : "";
     if (trend && (!/no break/.test(en.skip) || last >= o.trendUntil)) continue; // the first candle does not qualify / the entry window is over
     if (!trend && last >= o.sweepUntil) continue;
@@ -10846,8 +11096,11 @@ function useStrategyScan(rows, prevData, enabled, tick, resetKey) {
               if (m) rws.push({ day: m[1], t: m[2] + ":" + m[3], c });
             }
             const day = live ? today : rws.reduce((mx, x) => (x.day > mx ? x.day : mx), "");
-            const cs = rws.filter((x) => x.day === day).map((x) => ({ t: x.t, o: Number(x.c.open), h: Number(x.c.high), l: Number(x.c.low), c: Number(x.c.close), live: !!x.c.live }))
+            const ofDay = (dd) => rws.filter((x) => x.day === dd).map((x) => ({ t: x.t, o: Number(x.c.open), h: Number(x.c.high), l: Number(x.c.low), c: Number(x.c.close), live: !!x.c.live }))
               .filter((c) => [c.o, c.h, c.l, c.c].every(Number.isFinite)).sort((a, b) => (a.t < b.t ? -1 : 1));
+            const cs = ofDay(day);
+            const pday = rws.reduce((mx, x) => (x.day < day && x.day > mx ? x.day : mx), "");   // the previous session (its 5-minute swings: P.High / P.Low swept)
+            cs.prevDay = pday ? ofDay(pday) : null;
             if (!dead) setCandles((p) => ({ ...p, [code]: cs }));
           } catch (_e) { delete fetchedAt.current[code]; } // asked again on the next round
         }
@@ -10861,7 +11114,8 @@ function useStrategyScan(rows, prevData, enabled, tick, resetKey) {
   const items = useMemo(() => {
     const out = [];
     for (const { r, bars, today, pd } of cands) {
-      for (const s of stkLiveSetups(bars, today, candles[r.stock_code], o)) out.push({ ...s, key: `${s.strategy}|${r.stock_code}`, r: { ...r, pd } });
+      const cc = candles[r.stock_code];
+      for (const s of stkLiveSetups(bars, today, cc, o, cc ? cc.prevDay || null : null)) out.push({ ...s, key: `${s.strategy}|${r.stock_code}`, r: { ...r, pd } });
     }
     return out;
   }, [cands, candles]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -12480,6 +12734,41 @@ function TgSeg({ value, onChange, testid }) {
     </span>
   );
 }
+// Admin › Telegram alerts: gold (XAUT) options OI from Delta Exchange, sent as text every hour Monday - Friday (IST)
+function DeltaGoldCard() {
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState("");
+  const [txt, setTxt] = useState("");
+  const [busy, setBusy] = useState("");
+  useEffect(() => { api("/api/admin/delta-gold").then(setD).catch((e) => setErr(e.message)); }, []);
+  const save = async (patch) => { setErr(""); try { setD(await api("/api/admin/delta-gold", { method: "POST", body: JSON.stringify(patch) })); } catch (e) { setErr(e.message); } };
+  const run = async (what) => {
+    setErr(""); setBusy(what);
+    try { const r = await api("/api/admin/delta-gold", { method: "POST", body: JSON.stringify({ [what]: true }) }); setTxt(r.text + (r.sent ? "\n\n(sent to the Forex destinations)" : "")); }
+    catch (e) { setErr(e.message); }
+    setBusy("");
+  };
+  if (!d) return <div style={TG_T.note}>{err || "Loading the Delta Exchange gold alert…"}</div>;
+  const hours = Array.from({ length: 24 }, (_, i) => i);
+  return (
+    <div data-testid="tg-delta-gold" style={{ margin: "8px 0 12px" }}>
+      <div style={TG_T.section}>Gold options OI · Delta Exchange (hourly, Mon - Fri)</div>
+      <div style={TG_T.note}>Every hour (at the start of the hour, IST, Monday to Friday) the XAUT options of india.delta.exchange are read: total Call OI, total Put OI, PCR, max pain, the 3 biggest call / put strikes of the nearest expiry and the next expiries. Sent as text to the destinations with the <b>Forex</b> category ticked.</div>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", margin: "6px 0" }}>
+        <TgToggle on={d.on} onClick={() => save({ on: !d.on })} testid="dg-on" /> <b>{d.on ? "On" : "Off"}</b>
+        <span>from</span><select className="gt-select" value={d.from_h} onChange={(e) => save({ from_h: Number(e.target.value) })} data-testid="dg-from">{hours.map((h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}</select>
+        <span>to</span><select className="gt-select" value={d.to_h} onChange={(e) => save({ to_h: Number(e.target.value) })} data-testid="dg-to">{hours.map((h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}</select>
+        <span className="wl-meta">IST</span>
+        <button type="button" className="secondary-btn compact" disabled={!!busy} onClick={() => run("preview")} data-testid="dg-preview">{busy === "preview" ? "Reading…" : "Preview"}</button>
+        <button type="button" className="secondary-btn compact" disabled={!!busy} onClick={() => run("send")} data-testid="dg-send">{busy === "send" ? "Sending…" : "Send now"}</button>
+        <span className="wl-meta">{d.last ? `last sent ${d.last}` : "not sent yet"}</span>
+      </div>
+      {(err || d.error) && <div className="error-line">{err || `Last try: ${d.error}`}</div>}
+      {txt && <pre data-testid="dg-text" style={{ whiteSpace: "pre-wrap", fontSize: 12.5, padding: 8, border: "1px solid rgba(128,128,160,.35)", borderRadius: 8, margin: "6px 0" }}>{txt}</pre>}
+    </div>
+  );
+}
+
 function AdminTelegram() {
   const [d, setD] = useState(null);
   const [err, setErr] = useState("");
@@ -12518,6 +12807,7 @@ function AdminTelegram() {
       {!d.configured && <div className="error-line">Telegram is not configured: put TELEGRAM_BOT_TOKEN in .env and restart app.py.</div>}
 
       <TgGroupsCard key={JSON.stringify(d.destinations)} />
+      <DeltaGoldCard />
       <div style={TG_T.section}>1 · Who receives which alerts</div>
       <div style={TG_T.note}>A private chat id is a positive number (your own chat); a group id starts with <b>-100</b>. Switch a destination off, or untick a category, to stop those alerts there. Payments and the end-of-day summary never go to a group.</div>
       <div style={TG_T.wrap}>
@@ -12922,6 +13212,814 @@ function QuickPredictionTable({ levels, ltpOf, oi, cut = "", spotCandles, spotNo
 }
 
 const STR_COMING = ["Scalping 4h to 5min"]; // logic follows later
+// The stock strategies (Gap / P.High swept / P.Low swept / Trend) of ONE stock-day, read up to the last candle of csNow (no look-ahead),
+// with the same functions as the back test. daily = daily candles (oldest first, the day itself included), prev = the previous day's
+// candle, prevCandles = its 5-minute candles. only = {GAP, PH, PL, TREND} to test only some (default: opts.strategies).
+// -> { items: [{ su, buy, en, trace, trade }], notToday: [reason text] }
+function stkEvalDay({ daily, date, weekday = "", prev, prevCandles, csNow, opts, code = "", label = "", only = null }) {
+  const on = only || (opts && opts.strategies) || {};
+  const from = opts.skipFirst ? "09:30" : "09:15";
+  const items = [], notToday = [];
+  if (prev && csNow && csNow.length && daily) {
+    const ix = daily.findIndex((r) => r.date === date);
+    const open0 = csNow[0].o;
+    const runOne = (su) => {
+      const sig = { ...su, prev, open: open0, candles: csNow, prevCandles, code, label, date, weekday, score: 1, gap: su.gap ?? 0 };
+      const trace = [];
+      const en = su.strategy === "PH" || su.strategy === "PL" ? stkSweepCase1(sig, opts, from, trace) : stkEntry(sig, opts, from);
+      const res = en.skip ? null : runStockDay(sig, opts);
+      return { su, buy: su.side === "BUY", en, trace, trade: res && res.trade };
+    };
+    const rows = ix > 0 ? [...daily.slice(0, ix), { date, open: open0 }] : null;
+    const dc = rows ? stockCandidates(rows, ix, { ...opts, strategies: { GAP: on.GAP !== false, PH: false, PL: false, TREND: on.TREND !== false } }) : [];
+    if (on.GAP !== false) {
+      const g = dc.filter((x) => x.strategy === "GAP");
+      if (g.length) g.forEach((su) => items.push(runOne(su)));
+      else notToday.push(`Gap tradable: previous day ${prev.close < prev.open ? "red" : "green"}, today's open ${fmt2(open0)} vs previous open ${fmt2(prev.open)} / close ${fmt2(prev.close)} - needs a red day with an open above both (BUY) or a green day with an open below both (SELL)`);
+    }
+    if (on.PL !== false) items.push(runOne({ strategy: "PL", setup: "P.Low swept", side: "BUY", gap: 0 }));
+    if (on.PH !== false) items.push(runOne({ strategy: "PH", setup: "P.High swept", side: "SELL", gap: 0 }));
+    if (on.TREND !== false) {
+      const g = dc.filter((x) => x.strategy === "TREND");
+      if (g.length) g.forEach((su) => items.push(runOne(su)));
+      else notToday.push(`Trend continuation: no ${opts.trendMovePct}% move off the ${opts.trendLook}-session swing with the previous day closing in that direction and today opening at or beyond its close`);
+    }
+  }
+  return { items, notToday };
+}
+// ---- Candle replay of P.Low swept / P.High swept (Case 1), one stock, day by day from the 1st of the month, candle by candle:
+// the previous day's 5-minute candles + today's, the previous day high / low / close, the CHoCH level (previous day's last 5-minute swing),
+// the sweep, the IDM, entry / SL / TP1 / TP2 and the exit - all from the SAME functions as the back test (stkSweepCase1 / runStockDay).
+// The check-lists of stkEvalDay's items (one panel per strategy that applies that day) + a "Not today" box. ended = the day is over.
+function StkEvalPanels({ items, notToday = [], prev, csNow, opts, ended = false }) {
+  const evOf = (x, type) => (x ? [...x.trace].reverse().find((e) => e.type === type) : null);
+  const t = (i) => (csNow[i] ? csNow[i].t : "");
+  const cur = csNow.length - 1;
+  const step = (k, done, label, detail) => {   // done: true = ✓, false = waiting, "fail" = ✗ (cannot happen any more today)
+    const cl = done === "fail" ? "fail" : done ? "ok" : "wait";
+    return <div key={k} className={"stkrp-step " + cl} data-testid={"stkrp-step-" + k}><span className="stkrp-ic">{done === "fail" ? "✗" : done ? "✓" : "…"}</span><span><b>{label}</b>{detail ? <span className="wl-meta"> · {detail}</span> : null}</span></div>;
+  };
+  const panel = (x) => {
+    const st = x.su.strategy, buy = x.buy, tr_ = x.trade;
+    const id = st === "PL" ? "pl" : st === "PH" ? "ph" : st.toLowerCase() + "-" + (buy ? "buy" : "sell");
+    const exited = tr_ && !(tr_.exit_reason === "End of day" && !ended);
+    const skip = (x.en && x.en.skip) || "";
+    let steps = null;
+    if (st === "PH" || st === "PL") {
+      const cp = evOf(x, "closePc"), ch = evOf(x, "choch"), sw = evOf(x, "sweep"), idm = evOf(x, "idm"), lv = evOf(x, "levels");
+      steps = <>
+        {step(id + "-c1", !!cp, `5-min close ${buy ? "above" : "below"} prev close ${fmt2(prev.close)}`, cp ? `${t(cp.i)} close ${fmt2(cp.price)}` : "")}
+        {step(id + "-c2", !!ch, `CHoCH: close ${buy ? "above" : "below"} prev day's last swing ${buy ? "high" : "low"} ${lv ? fmt2(lv.choch) : "—"}`, ch ? `${t(ch.i)} close ${fmt2(ch.price)}` : lv ? `swing at ${lv.chochT} (prev day)` : "")}
+        {step(id + "-c3", !!sw, `Sweep of prev ${buy ? "low" : "high"} ${fmt2(buy ? prev.low : prev.high)}`, sw ? `${t(sw.i)} ${buy ? "low" : "high"} ${fmt2(sw.price)}${sw.deeper ? " (new extreme)" : ""}` : "")}
+        {step(id + "-c4", !!tr_, `Price trades ${buy ? "above" : "below"} the IDM ${idm ? fmt2(idm.price) : ""}`, tr_ ? `entry ${fmt2(tr_.entry)} at ${tr_.entry_time}` : "")}
+      </>;
+    } else if (st === "GAP") {
+      steps = <>
+        {step(id + "-c1", true, `Previous day ${buy ? "red (close < open)" : "green (close > open)"}`, `O ${fmt2(prev.open)} · C ${fmt2(prev.close)}`)}
+        {step(id + "-c2", true, `Today opens ${buy ? "above" : "below"} the previous open and close`, `open ${fmt2(csNow[0].o)} · gap ${x.su.gap >= 0 ? "+" : ""}${fmt2(x.su.gap)}%`)}
+        {step(id + "-c3", tr_ ? true : /never came back/.test(skip) && t(cur) >= opts.eod ? "fail" : false, `Price comes back to the previous open ${fmt2(prev.open)} (entry)`, tr_ ? `entry ${fmt2(tr_.entry)} at ${tr_.entry_time}` : "")}
+        {opts.useOi && opts.minScore > 1 && <div className="wl-meta">The back test also needs trade score ≥ {opts.minScore} (max-OI strike near the previous close); the replay does not read OI.</div>}
+      </>;
+    } else {
+      const c0 = csNow[0], olFail = /does not open at its|no 09:15/.test(skip);
+      steps = <>
+        {step(id + "-c1", true, `${opts.trendMovePct}% move off the ${opts.trendLook}-session swing ${buy ? "low" : "high"}, previous day ${buy ? "green" : "red"}, open ${buy ? "≥" : "≤"} its close`, `open ${fmt2(c0.o)} · prev close ${fmt2(prev.close)}`)}
+        {step(id + "-c2", olFail ? "fail" : true, `First 5-min candle opens at its ${buy ? "low (O=L)" : "high (O=H)"} and closes ${buy ? "green" : "red"}`, `09:15 O ${fmt2(c0.o)} H ${fmt2(c0.h)} L ${fmt2(c0.l)} C ${fmt2(c0.c)}`)}
+        {step(id + "-c3", tr_ ? true : olFail ? "fail" : /no break/.test(skip) && t(cur) >= opts.trendUntil ? "fail" : false, `Break of the first candle ${buy ? "high" : "low"} ${fmt2(buy ? c0.h : c0.l)} before ${opts.trendUntil}`, tr_ ? `entry ${fmt2(tr_.entry)} at ${tr_.entry_time}` : "")}
+      </>;
+    }
+    return (
+      <div key={id} className="stkrp-panel" data-testid={"stkrp-" + id}>
+        <div className="panel-title" style={{ marginBottom: 4 }}>{x.su.setup} · {x.su.side}</div>
+        {steps}
+        {tr_ && <div className="wl-meta" style={{ marginTop: 4 }}>SL {fmt2(tr_.sl)}{tr_.sl_basis ? ` (${tr_.sl_basis})` : ""} · {tr_.tp1 != null ? `TP1 ${fmt2(tr_.tp1)} · TP2 ${fmt2(tr_.tp)}` : tr_.tp != null ? `TP ${fmt2(tr_.tp)}` : `TP ${opts.tpMode === "trail" ? "trailing stop" : "none"}`} · {exited ? <b className={tr_.pnl_r >= 0 ? "pos-up" : "pos-down"}>{tr_.exit_reason} {tr_.exit_time} at {fmt2(tr_.exit)} · {tr_.pnl_r >= 0 ? "+" : ""}{tr_.pnl_r}R</b> : <b>open · {tr_.pnl_r >= 0 ? "+" : ""}{tr_.pnl_r}R now</b>}{tr_.tp1_hit ? ` · TP1 ${tr_.tp1_time}` : ""}{tr_.trail && tr_.trail.length ? <> · stop now <b>{fmt2(tr_.sl_now)}</b></> : ""}</div>}
+        {tr_ && tr_.trail && tr_.trail.length > 0 && <div className="wl-meta" data-testid={"stkrp-trail-" + id}>Stop moves: {tr_.trail.map((m) => `${m.t} → ${fmt2(m.sl)} (${m.why})`).join(" · ")}</div>}
+        {!tr_ && skip && <div className="wl-meta" style={{ marginTop: 4 }} data-testid={"stkrp-why-" + id}>Now: {skip}</div>}
+      </div>
+    );
+  };
+  return (
+    <>
+      {items.map(panel)}
+      {notToday.length > 0 && <div className="stkrp-panel" data-testid="stkrp-not-today" style={{ opacity: 0.8 }}><div className="panel-title" style={{ marginBottom: 4 }}>Not today</div>{notToday.map((x_, i) => <div key={i} className="wl-meta" style={{ marginBottom: 3 }}>{x_}</div>)}</div>}
+      {!items.length && !notToday.length && <div className="wl-meta">No stock strategy ticked.</div>}
+    </>
+  );
+}
+const STK_RP_SPEEDS = [[1200, "Slow"], [600, "Normal"], [250, "Fast"], [80, "Very fast"]];
+function StkReplay({ month, stockHint, opts, stocks = [], autoKey = 0 }) {
+  const [ref, w] = useElementWidth(900);
+  const [stock, setStock] = useState(() => (stockHint || "").split(",")[0].trim().toUpperCase());
+  const [mon, setMon] = useState(month);
+  useEffect(() => { setMon(month); }, [month]);
+  const [meta, setMeta] = useState(null);          // { code, label, exchange, days: [...], daily: [...] }
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [di, setDi] = useState(0);
+  const [cur, setCur] = useState(0);
+  const [play, setPlay] = useState(false);
+  const [speed, setSpeed] = useState(600);
+  const [dayData, setDayData] = useState({});      // date -> { candles, prevCandles, prev, err }
+  const cache = useRef({});                         // date -> 5-minute candles of that date
+  async function load(symArg) {
+    const sym = String(symArg || stock).trim().toUpperCase();
+    if (!sym) { setErr("Type a stock name."); return; }
+    setBusy(true); setErr(""); setPlay(false); setMeta(null); setDayData({}); cache.current = {};
+    try {
+      const [y, m] = mon.split("-").map(Number);
+      const start = `${mon}-01`, endD = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+      const pl = await api(`/api/admin/stk/plan?start=${start}&end=${endD}&universe=custom&extra=${encodeURIComponent(sym)}&oi=0`);
+      const st = (pl.stocks || [])[0];
+      if (!st) throw new Error(`${sym}: not found`);
+      const from = new Date(Date.UTC(y, m - 1, 1) - 25 * 864e5).toISOString().slice(0, 10);   // enough sessions before the 1st for Trend's look-back
+      const daily = ((await api(`/api/admin/stk/daily?code=${encodeURIComponent(st.code)}&exchange=${st.exchange}&start=${from}&end=${pl.end}`)).rows || []).sort((a, b) => (a.date < b.date ? -1 : 1));
+      setMeta({ ...st, days: pl.days || [], daily });
+      setDi(0); setCur(0);
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  }
+  // a back test run started: load the replay of the first typed stock (or the first stock of the run) for the same month by itself
+  useEffect(() => {
+    if (!autoKey) return;
+    const first = (stockHint || "").split(",")[0].trim().toUpperCase() || (stocks[0] && (stocks[0].label || stocks[0].code)) || "";
+    if (!first) return;
+    if (meta && meta.label === first && mon === month) return;
+    setStock(first); setMon(month);
+    load(first);
+  }, [autoKey]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const day = meta && meta.days[di];
+  useEffect(() => {
+    if (!meta || !day || dayData[day.date]) return;
+    let dead = false;
+    (async () => {
+      const ix = meta.daily.findIndex((r) => r.date === day.date);
+      const prev = ix > 0 ? meta.daily[ix - 1] : null;
+      const get = async (dd) => { if (cache.current[dd]) return cache.current[dd]; const rows = (await api(`/api/admin/stk/intraday?code=${encodeURIComponent(meta.code)}&exchange=${meta.exchange}&date=${dd}`)).rows || []; cache.current[dd] = rows; return rows; };
+      try {
+        if (!prev) throw new Error("no previous day candle");
+        const [cs, pcs] = await Promise.all([get(day.date), get(prev.date)]);
+        if (!dead) setDayData((p) => ({ ...p, [day.date]: { candles: cs, prevCandles: pcs, prev, today: meta.daily[ix] } }));
+      } catch (e) { if (!dead) setDayData((p) => ({ ...p, [day.date]: { err: e.message } })); }
+    })();
+    return () => { dead = true; };
+  }, [meta, di]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const dd = day ? dayData[day.date] : null;
+  const n = dd && dd.candles ? dd.candles.length : 0;
+  // play: one candle per tick; at the end of the day go on with the next day
+  useEffect(() => {
+    if (!play || !dd || !n) return undefined;
+    const t = setTimeout(() => {
+      if (cur < n - 1) setCur(cur + 1);
+      else if (meta && di < meta.days.length - 1) { setDi(di + 1); setCur(0); }
+      else setPlay(false);
+    }, speed);
+    return () => clearTimeout(t);
+  }, [play, cur, n, dd, speed, di, meta]);
+  useEffect(() => { setCur(0); }, [di]);
+  // evaluation up to the replayed candle (no look-ahead) of every strategy ticked on the page, with the SAME functions as the back test:
+  // the daily condition (Gap / Trend: previous days + today's open only, known at 09:15; P.High / P.Low: checked on the 5-minute candles),
+  // then stkEntry / stkSweepCase1 for the entry and runStockDay for SL / TP / trailing / exit.
+  const on = (opts && opts.strategies) || {};
+  const csNow = dd && dd.candles ? dd.candles.slice(0, cur + 1) : [];
+  const t = (i) => (dd && dd.candles[i] ? dd.candles[i].t : "");
+  const { items, notToday } = dd && dd.candles && dd.prev && meta ? stkEvalDay({ daily: meta.daily, date: day.date, weekday: day.weekday, prev: dd.prev, prevCandles: dd.prevCandles, csNow, opts, code: meta.code, label: meta.label }) : { items: [], notToday: [] };
+  const evOf = (x, type) => (x ? [...x.trace].reverse().find((e) => e.type === type) : null);
+  const lines = [];
+  if (dd && dd.prev) {
+    lines.push({ price: dd.prev.high, label: `Prev high ${fmt2(dd.prev.high)}`, color: "#dc2626", solid: true });
+    lines.push({ price: dd.prev.low, label: `Prev low ${fmt2(dd.prev.low)}`, color: "#16a34a", solid: true });
+    lines.push({ price: dd.prev.close, label: `Prev close ${fmt2(dd.prev.close)}`, color: "#2563eb", solid: true });
+  }
+  items.forEach((x) => {
+    const st = x.su.strategy, side = x.su.side, tag = STK_NAMES[st];
+    if (st === "PH" || st === "PL") {
+      const lv = evOf(x, "levels"), sw = evOf(x, "sweep"), idm = evOf(x, "idm");
+      if (lv) lines.push({ price: lv.choch, label: `CHoCH ${side === "BUY" ? "swing high" : "swing low"} ${fmt2(lv.choch)}`, color: side === "BUY" ? "#7c3aed" : "#a855f7", dash: "5 4" });
+      if (sw && idm && !x.trade) lines.push({ price: idm.price, label: `IDM ${side} ${fmt2(idm.price)}`, color: "#f59e0b", dash: "3 3" });
+    }
+    if (st === "GAP" && !x.trade) lines.push({ price: dd.prev.open, label: `Gap entry (prev open) ${fmt2(dd.prev.open)}`, color: "#f59e0b", dash: "3 3" });
+    if (st === "TREND" && !x.trade && csNow[0]) lines.push({ price: side === "BUY" ? csNow[0].h : csNow[0].l, label: `Trend entry (1st candle ${side === "BUY" ? "high" : "low"}) ${fmt2(side === "BUY" ? csNow[0].h : csNow[0].l)}`, color: "#f59e0b", dash: "3 3" });
+    if (x.trade) {
+      const tr_ = x.trade;
+      lines.push({ price: tr_.entry, label: `${items.length > 1 ? ({ GAP: "Gap", PL: "PL", PH: "PH", TREND: "Trend" }[st] || tag) + " " : ""}${side} ${fmt2(tr_.entry)} (${tr_.entry_time})`, color: "#0ea5e9", solid: true });
+      lines.push({ price: tr_.sl, label: `SL ${fmt2(tr_.sl)}`, color: "#ef4444", dash: "6 3" });
+      if (tr_.tp1 != null) lines.push({ price: tr_.tp1, label: `TP1 ${fmt2(tr_.tp1)}`, color: "#22c55e", dash: "6 3" });
+      if (tr_.tp != null) lines.push({ price: tr_.tp, label: `${tr_.tp1 != null ? "TP2" : "TP"} ${fmt2(tr_.tp)}`, color: "#15803d", dash: "6 3" });
+      if (tr_.sl_now != null && tr_.sl_now !== tr_.sl) lines.push({ price: tr_.sl_now, label: `${tr_.sl_now === tr_.entry ? "SL at entry" : "Trail SL"} ${fmt2(tr_.sl_now)}`, color: "#f97316", solid: true });
+    }
+  });
+  const chartCandles = dd && dd.candles ? [
+    ...(dd.prevCandles || []).map((c) => ({ time: `${dd.prev.date} ${c.t}`, open: c.o, high: c.h, low: c.l, close: c.c })),
+    ...dd.candles.slice(0, cur + 1).map((c) => ({ time: `${day.date} ${c.t}`, open: c.o, high: c.h, low: c.l, close: c.c })),
+  ] : [];
+  return (
+    <div className="pnl-card stkrp" data-testid="stk-replay" style={{ padding: 10, margin: "8px 0" }} ref={ref}>
+      <div className="panel-title" style={{ marginBottom: 6 }}>Candle replay · {Object.keys(STK_NAMES).filter((k) => on[k] !== false).map((k) => STK_NAMES[k]).join(" · ") || "no strategy ticked"} · day by day, candle by candle</div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <input className="gap-search" style={{ width: 120 }} value={stock} onChange={(e) => setStock(e.target.value.toUpperCase())} placeholder="Stock (NSE)" data-testid="stkrp-stock" aria-label="Stock to replay" list="stkrp-stocks" />
+        <datalist id="stkrp-stocks">{(stocks || []).map((x) => <option key={x.code} value={x.label || x.code} />)}</datalist>
+        <input type="month" className="gap-search" value={mon} onChange={(e) => setMon(e.target.value)} data-testid="stkrp-month" aria-label="Month" />
+        <button type="button" className="connect-btn compact" style={{ margin: 0 }} disabled={busy} onClick={() => load()} data-testid="stkrp-load">{busy ? "Loading…" : "Load month"}</button>
+        {meta && <>
+          <button type="button" className="interval-btn" disabled={di === 0} onClick={() => setDi(di - 1)} data-testid="stkrp-prevday">◀ Day</button>
+          <select className="quad-select" value={di} onChange={(e) => setDi(Number(e.target.value))} data-testid="stkrp-day">{meta.days.map((d_, i) => <option key={d_.date} value={i}>{d_.date} {d_.weekday}</option>)}</select>
+          <button type="button" className="interval-btn" disabled={di >= meta.days.length - 1} onClick={() => setDi(di + 1)} data-testid="stkrp-nextday">Day ▶</button>
+          <span style={{ width: 8 }} />
+          <button type="button" className="interval-btn" onClick={() => { setPlay(false); setCur(0); }} title="First candle (09:15)">⏮</button>
+          <button type="button" className="interval-btn" disabled={cur === 0} onClick={() => { setPlay(false); setCur(Math.max(0, cur - 1)); }} data-testid="stkrp-prev">◀</button>
+          <button type="button" className={"interval-btn " + (play ? "active" : "")} disabled={!n} onClick={() => setPlay((v) => !v)} data-testid="stkrp-play">{play ? "Pause" : "Play"}</button>
+          <button type="button" className="interval-btn" disabled={!n || cur >= n - 1} onClick={() => { setPlay(false); setCur(Math.min(n - 1, cur + 1)); }} data-testid="stkrp-next">▶</button>
+          <button type="button" className="interval-btn" disabled={!n} onClick={() => { setPlay(false); setCur(n - 1); }} title="End of day">⏭</button>
+          <select className="quad-select" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Speed">{STK_RP_SPEEDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          {n > 0 && <span className="wl-meta" data-testid="stkrp-pos">{meta.label} · {day.date} · candle {cur + 1}/{n} · {t(cur)}</span>}
+        </>}
+      </div>
+      {err && <div className="pos-down" style={{ margin: "6px 0" }}>{err}</div>}
+      {!meta && !err && <div className="wl-meta" style={{ marginTop: 6 }}>Type one stock, pick the month and press Load month: the replay starts on the 1st trading day. Each day shows the previous session's 5-minute candles (left) and today's candles one by one, with the checks of every ticked strategy (Gap, P.High / P.Low swept, Trend) ticking off as they happen. It reads 2 days of 5-minute candles per day shown (kept while the page is open).</div>}
+      {dd && dd.err && <div className="pos-down" style={{ margin: "6px 0" }}>{day.date}: {dd.err}</div>}
+      {meta && !dd && <div className="wl-meta" style={{ marginTop: 6 }}><Loader2 size={13} className="spin-icon" /> loading {day && day.date}…</div>}
+      {dd && dd.candles && (
+        <div className="stkrp-body">
+          <div style={{ minWidth: 0 }}>
+            {dd.prev && <div className="wl-meta" style={{ margin: "4px 0" }}>Previous day {dd.prev.date}: O {fmt2(dd.prev.open)} · H {fmt2(dd.prev.high)} · L {fmt2(dd.prev.low)} · C {fmt2(dd.prev.close)} · today so far: H {fmt2(Math.max(...dd.candles.slice(0, cur + 1).map((c) => c.h)))} · L {fmt2(Math.min(...dd.candles.slice(0, cur + 1).map((c) => c.l)))}</div>}
+            <CandlestickChart candles={chartCandles} width={Math.max(320, w > 1100 ? w - 340 : w)} height={380} levels={lines} fitLevels timeAxis />
+          </div>
+          <div className="stkrp-side">
+            <StkEvalPanels items={items} notToday={notToday} prev={dd.prev} csNow={csNow} opts={opts} ended={cur >= n - 1} />
+          </div>
+        </div>
+      )}
+      <style>{`
+        .stkrp-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 10px; margin-top: 6px; }
+        @media (max-width: 1100px) { .stkrp-body { grid-template-columns: 1fr; } }
+        .stkrp-panel { border: 1px solid rgba(128,128,160,.35); border-radius: 8px; padding: 8px; margin-bottom: 8px; font-size: 12px; }
+        .stkrp-step { display: flex; gap: 6px; align-items: flex-start; padding: 2px 0; }
+        .stkrp-step.ok .stkrp-ic { color: #16a34a; } .stkrp-step.fail { opacity: 0.7; } .stkrp-step.fail .stkrp-ic { color: #dc2626; } .stkrp-step.wait { opacity: 0.75; } .stkrp-step.wait .stkrp-ic { color: #94a3b8; }
+        .stkrp-ic { width: 14px; font-weight: 800; flex: 0 0 14px; }
+      `}</style>
+    </div>
+  );
+}
+
+// ======================= Back Test SMC Master (admin) =======================
+// Left: own watchlist (10 NIFTY 50 stocks by default; search adds any NSE stock, an index or an MT5 instrument; × removes).
+// Centre: the MT5-style chart (FxChart: drawing tools, indicators, zoom, scroll back, full screen) for NSE or MT5 data on M1 ... MN1,
+// the STR SMC marking (switch on / off), the SMT pair for MT5 commodities / currencies, and the SMC summary of several timeframes.
+// Right: the strategies the admin has active; the picked one is read live or during the bar replay (nothing after the replay cursor).
+const SMCM_TFS = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN1"];
+const SMCM_TF_LABEL = { M1: "1m", M5: "5m", M15: "15m", M30: "30m", H1: "1H", H4: "4H", D1: "D", W1: "W", MN1: "M" };
+const SMCM_SUM_DEF = ["MN1", "W1", "D1", "H4", "H1", "M15", "M5"];
+const SMCM_SPEEDS = [[1200, "Slow"], [600, "Normal"], [250, "Fast"], [80, "Very fast"]];
+const SMCM_IDX = { NIFTY: 1, CNXBAN: 1, NIFFIN: 1, NIFMID: 1, BSESEN: 1 };
+const smcmKey = (x) => (x ? `${x.src}:${x.code}` : "");
+const smcmGroup = (x) => (!x ? null : x.src === "mt5" ? x.group || null : SMCM_IDX[x.code] ? "nse_index" : "nse_stock");
+const SMCM_STRX = { "STR_scaling (Forex · MT5)": "STR_scaling", "STR_Intraday (Forex · MT5)": "STR_Intraday", "STR_SMT_5mins (Forex · MT5)": "STR_SMT_5mins" };
+const SMCM_STK = { "Gap up tradable": "GAP", "Gap down tradable": "GAP", "P.High swept": "PH", "P.Low swept": "PL", "Trend continuation Up": "TREND", "Trend continuation Down": "TREND" };
+const smcmDay = (t) => new Date(t * 1000).toISOString().slice(0, 10);
+const smcmFmtT = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ") : "");
+
+function smcmQs(x) { return `src=${x.src}&code=${encodeURIComponent(x.code)}&exchange=${encodeURIComponent(x.exchange || (x.src === "mt5" ? "MT5" : "NSE"))}`; }
+
+// ---- the watchlist search: NSE stocks (F&O list + every NSE stock), the indices and the MT5 instruments
+function SmcmSearch({ have, onAdd }) {
+  const [q, setQ] = useState("");
+  const [res, setRes] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    const qT = q.trim();
+    if (qT.length < 2) { setRes([]); return undefined; }
+    let dead = false;
+    const t = setTimeout(async () => {
+      setBusy(true);
+      const Q = qT.toUpperCase();
+      const [uni, az, sm] = await Promise.all([
+        wlFnoUniverse().catch(() => []),
+        api(`/api/analyzer/search?q=${encodeURIComponent(qT)}&limit=8`).then((d) => d.results || []).catch(() => []),
+        api(`/api/smcm/search?q=${encodeURIComponent(qT)}`).then((d) => d.results || []).catch(() => []),
+      ]);
+      if (dead) return;
+      const out = [], seen = new Set();
+      const push = (o) => { const k = smcmKey(o); if (!seen.has(k) && !have.has(k)) { seen.add(k); out.push(o); } };
+      sm.filter((x) => x.src === "nse").forEach(push);
+      const fnoBySym = {}; uni.forEach((u) => { fnoBySym[String(u.symbol).toUpperCase()] = u; });
+      uni.filter((u) => String(u.symbol).toUpperCase().startsWith(Q)).concat(uni.filter((u) => !String(u.symbol).toUpperCase().startsWith(Q) && (String(u.symbol).toUpperCase().includes(Q) || String(u.company || "").toUpperCase().includes(Q))))
+        .slice(0, 6).forEach((u) => push({ src: "nse", code: u.code, exchange: "NSE", label: u.symbol, kind: "F&O stock", company: u.company }));
+      az.forEach((r) => { const f = fnoBySym[String(r.symbol).toUpperCase()]; push(f ? { src: "nse", code: f.code, exchange: "NSE", label: f.symbol, kind: "F&O stock", company: f.company } : { src: "nse", code: r.symbol, exchange: "NSE", label: r.symbol, kind: "NSE stock", company: r.name, resolve: true }); });
+      sm.filter((x) => x.src === "mt5").forEach(push);
+      setRes(out.slice(0, 14)); setBusy(false);
+    }, 250);
+    return () => { dead = true; clearTimeout(t); };
+  }, [q]);   // eslint-disable-line react-hooks/exhaustive-deps
+  async function add(o) {
+    setErr("");
+    let x = { src: o.src, code: o.code, exchange: o.exchange, label: o.label, kind: o.kind, group: o.group || null };
+    if (o.resolve) {   // a stock outside the F&O list: the broker's own code for it
+      try { const d = await api(`/api/admin/scalp/symbols?symbol=${encodeURIComponent(o.code)}`); if (d.symbol) x = { ...x, code: d.symbol.code, exchange: d.symbol.exchange || "NSE" }; }
+      catch (e) { setErr(e.message); return; }
+    }
+    onAdd(x); setQ(""); setRes([]);
+  }
+  return (
+    <div className="smcm-search" data-testid="smcm-search">
+      <div style={{ position: "relative" }}>
+        <Search size={13} style={{ position: "absolute", left: 8, top: 9, opacity: 0.6 }} />
+        <input className="gap-search" style={{ width: "100%", paddingLeft: 26, boxSizing: "border-box" }} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Add stock, index or MT5 symbol" data-testid="smcm-q"
+          onKeyDown={(e) => { if (e.key === "Enter" && res[0]) add(res[0]); if (e.key === "Escape") setQ(""); }} aria-label="Search to add" />
+      </div>
+      {busy && q.trim().length >= 2 && <div className="wl-meta" style={{ padding: 4 }}><Loader2 size={12} className="spin-icon" /> searching…</div>}
+      {err && <div className="error-line">{err}</div>}
+      {res.length > 0 && (
+        <div className="smcm-sugg" data-testid="smcm-sugg">
+          {res.map((o) => (
+            <button key={smcmKey(o)} type="button" className="wlp-add-row" onClick={() => add(o)} data-testid={"smcm-add-" + o.code} title={o.company || o.label}>
+              <Plus size={12} /> <b>{o.label}</b> <span className="wl-meta">{o.kind}{o.src === "mt5" ? ` · ${o.code}` : ""}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---- SMC summary table: one row per timeframe
+function SmcmSummary({ data, busy, tfs, setTfs, digits, upto }) {
+  const f = (v) => (v == null ? "—" : Number(v).toFixed(digits));
+  const rows = (data && data.rows) || [];
+  return (
+    <div className="connect-card smcm-sum" style={{ padding: 8, maxWidth: "none", marginTop: 8 }} data-testid="smcm-summary">
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 6 }}>
+        <span className="panel-title" style={{ margin: 0 }}>SMC summary</span>
+        {data && !data.error && <span className={data.overall === "Bullish" ? "pos-up" : data.overall === "Bearish" ? "pos-down" : "wl-meta"} data-testid="smcm-overall"><b>{data.overall}</b> · {data.bull} bullish / {data.bear} bearish of {data.n} timeframes</span>}
+        {upto ? <span className="wl-meta">as of {smcmFmtT(upto)} (closed candles only)</span> : <span className="wl-meta">live (the running candle included)</span>}
+        {busy && <Loader2 size={13} className="spin-icon" />}
+        <span style={{ flex: 1 }} />
+        <span className="grp-btns" role="group" aria-label="Summary timeframes">
+          {SMCM_TFS.map((k) => <button key={k} type="button" className={"interval-btn " + (tfs.includes(k) ? "active" : "")} onClick={() => setTfs(tfs.includes(k) ? tfs.filter((x) => x !== k) : SMCM_TFS.filter((x) => x === k || tfs.includes(x)).reverse())} data-testid={"smcm-sumtf-" + k}>{SMCM_TF_LABEL[k]}</button>)}
+        </span>
+      </div>
+      {data && data.error && <div className="error-line">{data.error}</div>}
+      <div className="sr-scroll">
+        <table className="sr-table gt-bordered smcm-sum-table">
+          <thead><tr><th>TF</th><th>Bias</th><th>Last break</th><th title="The protected HL (bullish) / LH (bearish): breaking it is the next CHoCH">Protected</th><th title="Position of the last price in the dealing range (protected point to the latest extreme)">Premium / discount</th><th title="Nearest fresh bullish order block below the price">Demand OB</th><th title="Nearest fresh bearish order block above the price">Supply OB</th><th title="Nearest open buy-side liquidity above (swing high / equal highs)">BSL above</th><th title="Nearest open sell-side liquidity below">SSL below</th><th title="Open fair value gaps: bullish / bearish">FVG ↑/↓</th><th>Last sweep</th></tr></thead>
+          <tbody>
+            {rows.map((r) => r.error ? <tr key={r.tf}><td><b>{SMCM_TF_LABEL[r.tf]}</b></td><td colSpan={10} className="wl-meta">{r.error}</td></tr> : (
+              <tr key={r.tf} data-testid={"smcm-sum-" + r.tf}>
+                <td><b>{SMCM_TF_LABEL[r.tf]}</b></td>
+                <td className={r.trend === 1 ? "pos-up" : r.trend === -1 ? "pos-down" : "wl-meta"}><b>{r.bias}</b></td>
+                <td>{r.event ? <span className={r.event.dir === "up" ? "pos-up" : "pos-down"} title={smcmFmtT(r.event.t)}>{r.event.type} {r.event.dir === "up" ? "↑" : "↓"} {f(r.event.level)}</span> : "—"}</td>
+                <td>{r.protected ? `${r.protected.label} ${f(r.protected.price)}` : "—"}</td>
+                <td>{r.zone ? <span className={r.zone === "Discount" ? "pos-up" : "pos-down"}>{r.zone} {Math.round((r.range.pos || 0) * 100)}%</span> : "—"}</td>
+                <td>{r.demand ? <span className="pos-up" title={`${r.demand.event}${r.demand.fvg ? " + FVG" : ""} · ${smcmFmtT(r.demand.t)}`}>{f(r.demand.lo)}–{f(r.demand.hi)}</span> : "—"}</td>
+                <td>{r.supply ? <span className="pos-down" title={`${r.supply.event}${r.supply.fvg ? " + FVG" : ""} · ${smcmFmtT(r.supply.t)}`}>{f(r.supply.lo)}–{f(r.supply.hi)}</span> : "—"}</td>
+                <td>{r.bsl ? <span title={r.bsl.kind}>{f(r.bsl.price)}</span> : "—"}</td>
+                <td>{r.ssl ? <span title={r.ssl.kind}>{f(r.ssl.price)}</span> : "—"}</td>
+                <td>{r.fvg_up} / {r.fvg_down}</td>
+                <td className="wl-meta">{r.sweep ? `${r.sweep.what} ${f(r.sweep.level)} · ${smcmFmtT(r.sweep.t).slice(5)}` : "—"}</td>
+              </tr>
+            ))}
+            {!rows.length && <tr><td colSpan={11} className="wl-meta">{busy ? "Reading the timeframes…" : "Pick a symbol."}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---- the picked strategy, read live (today) or at the replay cursor (upto)
+function SmcmStrategyBox({ name, sel, upto, opts }) {
+  const strx = SMCM_STRX[name], fam = SMCM_STK[name];
+  const [st, setSt] = useState({});           // day -> { data | err, busy }
+  const cache = useRef({});
+  useEffect(() => { cache.current = {}; setSt({}); }, [name, smcmKey(sel)]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const day = upto ? smcmDay(upto - 1) : new Date(Date.now() + (sel && sel.src === "nse" ? 5.5 * 3600e3 : 0)).toISOString().slice(0, 10);
+  const grp = smcmGroup(sel);
+  const notFor = sel && grp && !stratGroups(name).includes(grp);
+  const needNse = fam && sel && sel.src !== "nse";
+  useEffect(() => {
+    if (!sel || !name || (!strx && !fam) || needNse) return;
+    const key = day;
+    if (cache.current[key] && (upto || Date.now() - cache.current[key].at < 60000)) return;
+    cache.current[key] = { at: Date.now() };
+    setSt((p) => ({ ...p, [key]: { busy: true } }));
+    (async () => {
+      try {
+        let data;
+        if (strx) data = await api(`/api/smcm/strbt?${smcmQs(sel)}&name=${strx}&day=${day}`);
+        else {
+          const d = await api(`/api/admin/stk/daily?code=${encodeURIComponent(sel.code)}&exchange=${sel.exchange || "NSE"}&start=${day}&end=${day}`);
+          const rows = (d.rows || []).sort((a, b) => (a.date < b.date ? -1 : 1));
+          const ix = rows.findIndex((r) => r.date === day);
+          if (ix < 1) throw new Error(`no daily candle for ${day} (holiday / weekend?)`);
+          const prev = rows[ix - 1];
+          const [cs, pcs] = await Promise.all([day, prev.date].map((dd) => api(`/api/admin/stk/intraday?code=${encodeURIComponent(sel.code)}&exchange=${sel.exchange || "NSE"}&date=${dd}`).then((x) => x.rows || [])));
+          data = { daily: rows, prev, cs, pcs };
+        }
+        cache.current[key] = { at: Date.now() };
+        setSt((p) => ({ ...p, [key]: { data } }));
+      } catch (e) { setSt((p) => ({ ...p, [key]: { err: e.message } })); }
+    })();
+  }, [name, smcmKey(sel), day, needNse]);   // eslint-disable-line react-hooks/exhaustive-deps
+  if (!name) return <div className="wl-meta">Pick a strategy above to see its read-out here (live, or at the replay cursor).</div>;
+  const box = st[day] || {};
+  const head = <div className="wl-meta" style={{ marginBottom: 4 }}>{day}{upto ? ` · up to ${smcmFmtT(upto).slice(11)} (replay)` : " · live"}{notFor ? <b className="pos-down"> · not applied to {STRAT_GROUP_LABEL[grp] || grp} (Admin › Applies to)</b> : null}</div>;
+  if (!strx && !fam) return <div className="wl-meta" data-testid="smcm-strat-na">{head}The rules of "{name}" run on their own page (see Admin › Strategies › Where); they are not wired into the SMC Master replay yet.</div>;
+  if (needNse) return <div className="wl-meta" data-testid="smcm-strat-na">{head}"{name}" reads NSE daily + 5-minute candles: pick an NSE stock or index.</div>;
+  if (box.busy || (!box.data && !box.err)) return <div className="wl-meta">{head}<Loader2 size={12} className="spin-icon" /> reading {day}…</div>;
+  if (box.err) return <div className="wl-meta" data-testid="smcm-strat-err">{head}<span className="pos-down">{box.err}</span></div>;
+  const D = box.data, lim = upto || Infinity;
+  if (strx) {
+    const tl = (D.timeline || []).filter((x) => x.as_of <= lim);
+    const now = tl[tl.length - 1];
+    const trades = (D.trades || []).filter((x) => x.fill_t && x.fill_t <= lim);
+    return (
+      <div data-testid="smcm-strat-strx">
+        {head}
+        {now ? <div style={{ fontSize: 12 }}><b>{now.state}</b>{now.checks && now.checks.length ? <div style={{ marginTop: 3 }}>{now.checks.map((c, i) => <div key={i} className={"stkrp-step " + (c.ok ? "ok" : "wait")}><span className="stkrp-ic">{c.ok ? "✓" : "…"}</span><span>{c.label || c.name || c.text}{c.detail ? <span className="wl-meta"> · {c.detail}</span> : null}</span></div>)}</div> : null}</div> : <div className="wl-meta">No read-out before this candle yet.</div>}
+        <div className="panel-title" style={{ margin: "8px 0 4px" }}>Trades ({trades.length})</div>
+        {trades.length === 0 ? <div className="wl-meta">No fill so far.</div> : trades.map((x) => {
+          const done = x.exit_t && x.exit_t <= lim;
+          return <div key={x.key} className="stkrp-panel" style={{ padding: 6 }} data-testid="smcm-strx-trade">
+            <b className={x.side === "BUY" ? "pos-up" : "pos-down"}>{x.side}</b> {Number(x.entry).toFixed(D.digits || 2)} · SL {Number(x.sl).toFixed(D.digits || 2)} · TP {Number(x.tp).toFixed(D.digits || 2)}
+            <div className="wl-meta">filled {smcmFmtT(x.fill_t).slice(11)}{x.setup_type ? ` · ${x.setup_type}` : ""} · {done ? <b className={(x.r || 0) >= 0 ? "pos-up" : "pos-down"}>{x.result} {smcmFmtT(x.exit_t).slice(11)} · {x.r > 0 ? "+" : ""}{x.r}R</b> : <b>running</b>}</div>
+          </div>;
+        })}
+      </div>
+    );
+  }
+  // stock strategies: the day's 5-minute candles closed by the cursor
+  const d0 = Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)) / 1000;
+  const csNow = D.cs.filter((c) => d0 + (+c.t.slice(0, 2)) * 3600 + (+c.t.slice(3, 5)) * 60 + 300 <= lim);
+  if (!csNow.length) return <div className="wl-meta">{head}The session has not started at this cursor.</div>;
+  const ev = stkEvalDay({ daily: D.daily, date: day, prev: D.prev, prevCandles: D.pcs, csNow, opts, code: sel.code, label: sel.label, only: { [fam]: true } });
+  const items = ev.items.filter((x) => !/Gap|Trend/.test(name) || x.su.setup === name);
+  return <div data-testid="smcm-strat-stk">{head}<StkEvalPanels items={items} notToday={items.length ? [] : ev.notToday} prev={D.prev} csNow={csNow} opts={opts} ended={csNow.length >= D.cs.length} /></div>;
+}
+
+function SmcMasterPage({ onBack }) {
+  useStratOff();
+  const [wl, setWl] = useState(() => { try { const v = JSON.parse(lsGet("smcmWL", "null")); return Array.isArray(v) ? v : null; } catch (_e) { return null; } });
+  const [wlErr, setWlErr] = useState("");
+  const [sel, setSel] = useState(() => { try { return JSON.parse(lsGet("smcmSel", "null")); } catch (_e) { return null; } });
+  const [tf, setTf] = useState(() => lsGet("smcmTf", "M15"));
+  const [candles, setCandles] = useState([]);
+  const [digits, setDigits] = useState(2);
+  const [candErr, setCandErr] = useState("");
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [noMore, setNoMore] = useState(false);
+  const olderBusy = useRef(false);
+  const [strOn, setStrOn] = useState(() => lsGet("smcmStrOn", "1") !== "0");
+  const [show, setShow] = useState(() => { try { return { struct: true, bos: true, liq: true, ob: true, zones: true, idm: true, fvg: false, tdo: false, sig: false, smt: false, ...(JSON.parse(lsGet("smcmShow", "")) || {}) }; } catch (_e) { return { struct: true, bos: true, liq: true, ob: true, zones: true, idm: true, fvg: false, tdo: false, sig: false, smt: false }; } });
+  const [mark, setMark] = useState(null);
+  const [smtData, setSmtData] = useState(null);
+  const [viewT, setViewT] = useState(null);
+  const [full, setFull] = useState(false);
+  const [sumTfs, setSumTfsRaw] = useState(() => { const v = lsGet("smcmSumTfs", ""); return v ? v.split(",").filter((x) => SMCM_TFS.includes(x)) : SMCM_SUM_DEF; });
+  const setSumTfs = (v) => { setSumTfsRaw(v); lsSet("smcmSumTfs", v.join(",")); };
+  const [summary, setSummary] = useState(null);
+  const [sumBusy, setSumBusy] = useState(false);
+  const [strat, setStrat] = useState(() => lsGet("smcmStrat", ""));
+  const [stratQ, setStratQ] = useState("");
+  const [rightOpen, setRightOpen] = useState(() => lsGet("smcmRight", "1") !== "0");
+  // bar replay
+  const [rp, setRp] = useState(null);                 // { cs, start, end, from, to } while the replay is on
+  const [rpOpen, setRpOpen] = useState(false);
+  const [rpMode, setRpMode] = useState("day");
+  const [rpDay, setRpDay] = useState(() => lastFinishedDayISO());
+  const [rpMonth, setRpMonth] = useState(() => lastFinishedDayISO().slice(0, 7));
+  const [rpYear, setRpYear] = useState(() => Number(lastFinishedDayISO().slice(0, 4)));
+  const [rpErr, setRpErr] = useState("");
+  const [rpBusy, setRpBusy] = useState(false);
+  const [cur, setCur] = useState(0);
+  const [play, setPlay] = useState(false);
+  const [speed, setSpeed] = useState(600);
+  const [vh, setVh] = useState(typeof window !== "undefined" ? window.innerHeight : 900);
+  useEffect(() => { const r = () => setVh(window.innerHeight); window.addEventListener("resize", r); return () => window.removeEventListener("resize", r); }, []);
+  const [boxRef, w] = useElementWidth(900);
+  const visible = () => typeof document === "undefined" || !document.hidden;
+  const sec = FX_TF_SEC[tf] || 900;
+  const key = smcmKey(sel);
+  const smtOk = !!sel && sel.src === "mt5" && (sel.group === "fx_commodity" || sel.group === "fx_currency");
+  const isGold = !!sel && sel.src === "mt5" && fxIsGold(sel.code);
+  const [dOiOn, setDOiOn] = useState(() => lsGet("fxDeltaOi", "1") !== "0");
+  const [dOiExp, setDOiExpRaw] = useState(() => lsGet("fxDeltaExp", "all"));
+  const setDOiExp = (v) => { setDOiExpRaw(v); lsSet("fxDeltaExp", v); };
+
+  // ---- watchlist: 10 NIFTY 50 stocks the first time
+  useEffect(() => {
+    if (wl) return;
+    api("/api/admin/scalp/symbols").then((d) => {
+      const st = (d.symbols || []).filter((x) => !x.index).slice(0, 10).map((x) => ({ src: "nse", code: x.code, exchange: x.exchange || "NSE", label: x.label, kind: "NIFTY 50" }));
+      setWl(st); lsSet("smcmWL", JSON.stringify(st)); if (!sel && st[0]) setSel(st[0]);
+    }).catch((e) => { setWlErr(e.message); setWl([]); });
+  }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  const saveWl = (v) => { setWl(v); lsSet("smcmWL", JSON.stringify(v)); };
+  const addItem = (x) => { if (!(wl || []).some((y) => smcmKey(y) === smcmKey(x))) saveWl([...(wl || []), x]); pick(x); };
+  const removeItem = (x) => { const v = (wl || []).filter((y) => smcmKey(y) !== smcmKey(x)); saveWl(v); if (smcmKey(sel) === smcmKey(x)) pick(v[0] || null); };
+  const pick = (x) => { setSel(x); lsSet("smcmSel", JSON.stringify(x)); };
+  const have = useMemo(() => new Set((wl || []).map(smcmKey)), [wl]);
+  // last price of every watchlist row (daily candles, read once per row)
+  const [px_, setPx] = useState({});
+  useEffect(() => {
+    let dead = false;
+    (async () => {
+      for (const x of wl || []) {
+        const k = smcmKey(x);
+        if (dead || px_[k]) continue;
+        try { const d = await api(`/api/smcm/candles?${smcmQs(x)}&tf=D1&count=3`); const c = d.candles || []; if (!dead && c.length) setPx((p) => ({ ...p, [k]: { last: c[c.length - 1].close, prev: c.length > 1 ? c[c.length - 2].close : null, dg: d.digits } })); }
+        catch (_e) { if (!dead) setPx((p) => ({ ...p, [k]: { err: true } })); }
+      }
+    })();
+    return () => { dead = true; };
+  }, [wl]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- live candles
+  useEffect(() => { setCandles([]); setNoMore(false); setMark(null); setSmtData(null); setCandErr(""); olderBusy.current = false; }, [key, tf]);
+  useEffect(() => {
+    if (!sel || rp) return undefined;
+    let dead = false;
+    const run = async () => {
+      if (!visible()) return;
+      try { const d = await api(`/api/smcm/candles?${smcmQs(sel)}&tf=${tf}&count=500`); if (!dead) { setCandles((p) => fxMerge(p, d.candles || [])); setDigits(d.digits ?? 2); setCandErr(""); } }
+      catch (e) { if (!dead) setCandErr(e.message); }
+    };
+    run(); const id = setInterval(run, sel.src === "mt5" ? (tf === "M1" ? 5000 : 10000) : 30000);
+    return () => { dead = true; clearInterval(id); };
+  }, [key, tf, !!rp]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const loadOlder = useCallback(async (oldestT) => {
+    if (olderBusy.current || !sel || rp) return 0;
+    olderBusy.current = true; setLoadingOlder(true);
+    try {
+      const d = await api(`/api/smcm/candles?${smcmQs(sel)}&tf=${tf}&count=600&before=${oldestT}`);
+      const older = (d.candles || []).filter((c) => c.t < oldestT);
+      if (!older.length || d.no_more) { setNoMore(true); return 0; }
+      setCandles((p) => fxMerge(p, older)); return older.length;
+    } catch (_e) { setNoMore(true); return 0; } finally { olderBusy.current = false; setLoadingOlder(false); }
+  }, [key, tf, !!rp]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- what the chart shows: live candles, or the replay candles up to the cursor
+  const shown = rp ? rp.cs.slice(0, cur + 1) : candles;
+  const curC = rp ? rp.cs[cur] : null;
+  const upto = curC ? (curC.e || curC.t + sec) : null;
+  const lastKey = shown.length ? `${shown[shown.length - 1].t}:${shown[shown.length - 1].close}` : "";
+
+  // ---- STR SMC marking: throttled (live every 5 s at most; replay at most every 0.9 s while playing, at once when stepping)
+  const markTimer = useRef(null), markAt = useRef(0);
+  useEffect(() => {
+    if (!sel || !strOn || !lastKey) return undefined;
+    const go = () => {
+      markAt.current = Date.now();
+      const q = `/api/smcm/chart?${smcmQs(sel)}&tf=${tf}&count=${Math.min(1500, Math.max(600, shown.length))}${upto ? `&upto=${upto}` : ""}`;
+      const k0 = key, tf0 = tf;
+      api(q).then((d) => setMark({ ...d, _k: k0, _tf: tf0 })).catch(() => {});
+    };
+    clearTimeout(markTimer.current);
+    const gap = rp ? (play ? 900 : 120) : 5000;
+    const wait = Math.max(0, gap - (Date.now() - markAt.current));
+    markTimer.current = setTimeout(go, rp && !play ? 120 : wait);
+    return () => clearTimeout(markTimer.current);
+  }, [lastKey, strOn, key, tf, play]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- SMT pair (MT5 commodities / currencies)
+  const smtTimer = useRef(null);
+  useEffect(() => {
+    if (!smtOk || !show.smt || !lastKey) return undefined;
+    clearTimeout(smtTimer.current);
+    smtTimer.current = setTimeout(() => {
+      const k0 = key, tf0 = tf;
+      api(`/api/mt5/str/smt?symbol=${encodeURIComponent(sel.code)}&timeframe=${tf}&count=${Math.min(1500, Math.max(400, shown.length))}${upto ? `&before=${upto}` : ""}`)
+        .then((d) => setSmtData({ ...d, _k: k0, _tf: tf0 })).catch((e) => setSmtData({ partner: null, error: e.message, _k: k0, _tf: tf0 }));
+    }, rp ? (play ? 1500 : 200) : 300);
+    return () => clearTimeout(smtTimer.current);
+  }, [lastKey, smtOk, show.smt, key, tf, play]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- SMC summary: live every 60 s; replay when the cursor rests (or every 3 s while playing)
+  const sumTimer = useRef(null), sumAt = useRef(0);
+  const sumKey = `${key}|${sumTfs.join(",")}|${upto || ""}`;
+  useEffect(() => {
+    if (!sel || !sumTfs.length) { setSummary(null); return undefined; }
+    const go = async () => {
+      sumAt.current = Date.now(); setSumBusy(true);
+      try { const d = await api(`/api/smcm/summary?${smcmQs(sel)}&tfs=${sumTfs.join(",")}${upto ? `&upto=${upto}` : ""}`); setSummary(d); }
+      catch (e) { setSummary({ error: e.message, rows: [] }); }
+      setSumBusy(false);
+    };
+    clearTimeout(sumTimer.current);
+    if (rp) sumTimer.current = setTimeout(go, play ? Math.max(0, 3000 - (Date.now() - sumAt.current)) : 500);
+    else { go(); const id = setInterval(() => { if (visible()) go(); }, 60000); return () => clearInterval(id); }
+    return () => clearTimeout(sumTimer.current);
+  }, [sumKey, play]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- bar replay
+  async function startReplay() {
+    if (!sel) return;
+    setRpErr(""); setPlay(false);
+    let from, to;
+    if (rpMode === "day") { from = Date.parse(rpDay + "T00:00:00Z") / 1000; to = from + 86400; }
+    else if (rpMode === "month") { const [y, m] = rpMonth.split("-").map(Number); from = Date.UTC(y, m - 1, 1) / 1000; to = Date.UTC(y, m, 1) / 1000; }
+    else { from = Date.UTC(rpYear, 0, 1) / 1000; to = Date.UTC(rpYear + 1, 0, 1) / 1000; }
+    if (!Number.isFinite(from)) { setRpErr("Pick a date."); return; }
+    const frac = sel.src === "nse" ? (375 / 1440) * (5 / 7) : 5 / 7;
+    const est = Math.ceil(((to - from) / sec) * (sec >= 86400 ? (sel.src === "nse" ? 5 / 7 : 1) : frac));
+    if (est + 300 > 6000) { setRpErr(`${SMCM_TF_LABEL[tf]} over a whole ${rpMode} is about ${est} candles - pick a higher timeframe (or a shorter range).`); return; }
+    setRpBusy(true);
+    try {
+      const d = await api(`/api/smcm/candles?${smcmQs(sel)}&tf=${tf}&count=${Math.min(6000, Math.ceil(est * 1.15) + 300)}&before=${to}`);
+      const cs = d.candles || [];
+      const start = cs.findIndex((c) => c.t >= from);
+      if (start < 0) throw new Error(`no ${SMCM_TF_LABEL[tf]} candles in that ${rpMode} (holiday, weekend or older than the broker's history)`);
+      setDigits(d.digits ?? 2);
+      setRp({ cs, start, from, to, tf, key }); setCur(start); setMark(null); setSmtData(null);
+    } catch (e) { setRpErr(e.message); }
+    setRpBusy(false);
+  }
+  const stopReplay = () => { setPlay(false); setRp(null); setMark(null); setSmtData(null); };
+  useEffect(() => { if (rp && (rp.tf !== tf || rp.key !== key)) stopReplay(); }, [tf, key]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const rpN = rp ? rp.cs.length : 0;
+  useEffect(() => {
+    if (!play || !rp) return undefined;
+    if (cur >= rpN - 1) { setPlay(false); return undefined; }
+    const t = setTimeout(() => setCur((c) => Math.min(rpN - 1, c + 1)), speed);
+    return () => clearTimeout(t);
+  }, [play, cur, rpN, speed]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- keys: F = full screen, Esc leaves it; in a replay → / ← step, Space plays / pauses
+  useEffect(() => {
+    const onKey = (e) => {
+      const tg = e.target && e.target.tagName; if (tg === "INPUT" || tg === "TEXTAREA" || tg === "SELECT") return;
+      if (e.key === "Escape" && full) setFull(false);
+      else if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey) setFull((v) => !v);
+      else if (rp && e.key === "ArrowRight") { e.preventDefault(); setPlay(false); setCur((c) => Math.min(rpN - 1, c + 1)); }
+      else if (rp && e.key === "ArrowLeft") { e.preventDefault(); setPlay(false); setCur((c) => Math.max(0, c - 1)); }
+      else if (rp && (e.key === " " || e.code === "Space") && tg !== "BUTTON") { e.preventDefault(); setPlay((v) => !v); }
+    };
+    window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
+  }, [full, rp, rpN]);
+
+  const togShow = (k) => setShow((p) => { const v = { ...p, [k]: !p[k] }; lsSet("smcmShow", JSON.stringify(v)); return v; });
+  const togStr = () => setStrOn((v) => { lsSet("smcmStrOn", v ? "0" : "1"); return !v; });
+  const markOk = strOn && mark && mark._k === key && mark._tf === tf;
+  const smtShow = smtOk && show.smt;
+  const dOi = useDeltaGoldOi(isGold && dOiOn && !rp, dOiExp);     // live option OI only (Delta keeps no history of it), so not during a replay
+  const smtOkData = smtData && smtData._k === key && smtData._tf === tf ? smtData : null;
+  const chartW = full && typeof window !== "undefined" ? window.innerWidth - 24 : Math.max(320, w - 16);
+  const chartH = full ? Math.max(420, vh - (rp ? 170 : 130)) : Math.max(460, Math.min(720, vh - 330));
+  const active = ALL_STRATEGIES.filter((x) => !STRAT_OFF[x.name] && (!stratQ.trim() || x.name.toLowerCase().includes(stratQ.trim().toLowerCase())));
+  const pickStrat = (n) => { const v = strat === n ? "" : n; setStrat(v); lsSet("smcmStrat", v); };
+  const last = shown.length ? shown[shown.length - 1] : null, prevC = shown.length > 1 ? shown[shown.length - 2] : null;
+  const ready = (n) => !!(SMCM_STRX[n] || SMCM_STK[n]);
+
+  return (
+    <div className="screen smcm-screen" data-testid="smcm-page">
+      <header className="topbar">
+        <div className="brand"><div className="brand-mark">S</div><div><div className="brand-name">STRAMESHRAJA · BACK TEST SMC MASTER</div><div className="brand-sub">NSE + MT5 · STR SMC on every timeframe (1m … M) · SMC summary · bar replay</div></div></div>
+        <div className="topbar-right">
+          <button className="secondary-btn compact" onClick={() => setRightOpen((v) => { lsSet("smcmRight", v ? "0" : "1"); return !v; })} data-testid="smcm-right-tog">{rightOpen ? "Hide strategies" : "Show strategies"}</button>
+          <button className="secondary-btn compact" onClick={onBack} data-testid="smcm-back"><ArrowLeft size={14} /> Back</button>
+        </div>
+      </header>
+      <div className={"smcm-grid" + (rightOpen ? "" : " no-right")}>
+        <aside className="watchlist smcm-wl" data-testid="smcm-watchlist">
+          <div className="panel-title">Watchlist</div>
+          <SmcmSearch have={have} onAdd={addItem} />
+          {wlErr && <div className="error-line">{wlErr}</div>}
+          {wl === null && <div className="pos-empty"><Loader2 size={13} className="spin-icon" /> loading NIFTY 50…</div>}
+          {wl && wl.length === 0 && !wlErr && <div className="pos-empty">Empty - search above to add.</div>}
+          <div className="watchlist-rows">
+            {(wl || []).map((x) => {
+              const k = smcmKey(x), p = px_[k] || {}, ch = p.last != null && p.prev ? ((p.last - p.prev) / p.prev) * 100 : null;
+              return (
+                <div key={k} role="button" tabIndex={0} className={"watch-row " + (key === k ? "selected" : "")} onClick={() => pick(x)} onKeyDown={(e) => { if (e.key === "Enter") pick(x); }} data-testid={"smcm-row-" + x.code}>
+                  <div className="watch-left"><div className="watch-sym">{x.label}</div><div className="watch-name">{x.src === "mt5" ? `MT5 · ${x.code}` : `${x.exchange || "NSE"}${x.kind ? " · " + x.kind : ""}`}</div></div>
+                  <div className="watch-right">
+                    <div className="watch-price">{p.last != null ? Number(p.last).toFixed(p.dg ?? 2) : p.err ? "n/a" : "…"}</div>
+                    {ch != null && <div className={"watch-chg " + (ch >= 0 ? "up" : "down")}>{ch >= 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}{Math.abs(ch).toFixed(2)}%</div>}
+                  </div>
+                  <span className="wl-man-x" role="button" tabIndex={0} title="Remove from this watchlist" data-testid={"smcm-x-" + x.code} onClick={(e) => { e.stopPropagation(); removeItem(x); }} onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); removeItem(x); } }}>×</span>
+                </div>
+              );
+            })}
+          </div>
+        </aside>
+        <main className="chart-panel" data-testid="smcm-main" style={{ minWidth: 0 }}>
+          {sel && (
+            <div style={{ display: "flex", gap: 14, alignItems: "baseline", flexWrap: "wrap", marginBottom: 6 }} data-testid="smcm-head">
+              <span style={{ fontFamily: "var(--font-display)", fontSize: 22, fontWeight: 800 }}>{sel.label}</span>
+              <span className="wl-meta">{sel.src === "mt5" ? `MT5 ${sel.code}` : `${sel.exchange || "NSE"} · ${sel.code}`} · {SMCM_TF_LABEL[tf]}</span>
+              {last && <span style={{ fontFamily: "var(--font-display)", fontSize: 20, fontWeight: 700 }}>{last.close.toFixed(digits)}</span>}
+              {last && prevC && <span className={last.close >= prevC.close ? "pos-up" : "pos-down"}>{last.close >= prevC.close ? "+" : ""}{(last.close - prevC.close).toFixed(digits)}</span>}
+              {rp && <b className="pos-down" data-testid="smcm-rp-badge">REPLAY · {smcmFmtT(curC.t)}</b>}
+            </div>
+          )}
+          <div ref={boxRef} className="connect-card" style={full ? { position: "fixed", inset: 0, zIndex: 200, overflow: "auto", maxWidth: "none", padding: "8px 12px", borderRadius: 0, boxSizing: "border-box" } : { padding: 8, maxWidth: "none" }} data-testid="smcm-chart">
+            {full && sel && <div style={{ display: "flex", gap: 14, alignItems: "baseline", marginBottom: 4, paddingRight: 110 }}><b style={{ fontSize: 17 }}>{sel.label}</b><span className="wl-meta">{SMCM_TF_LABEL[tf]}</span>{last && <b>{last.close.toFixed(digits)}</b>}{rp && <b className="pos-down">REPLAY · {smcmFmtT(curC.t)}</b>}</div>}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 6 }}>
+              <span className="grp-btns" role="group" aria-label="Timeframe">
+                {SMCM_TFS.map((k) => <button key={k} type="button" className={"interval-btn " + (tf === k ? "active" : "")} onClick={() => { setTf(k); lsSet("smcmTf", k); }} data-testid={"smcm-tf-" + k} title={k}>{SMCM_TF_LABEL[k]}</button>)}
+              </span>
+              <button type="button" className={"interval-btn " + (strOn ? "active" : "")} onClick={togStr} data-testid="smcm-str-tog" title="STR SMC marking on the chart: activate / deactivate">STR SMC: {strOn ? "ON" : "OFF"}</button>
+              {strOn && <span className="grp-btns" role="group" aria-label="STR marking">
+                {[["struct", "Structure"], ["bos", "BOS / CHoCH"], ["liq", "Liquidity"], ["ob", "OB"], ["zones", "Extreme / 50%"], ["idm", "IDM"], ["fvg", "FVG"]].map(([k, l]) => (
+                  <button key={k} type="button" className={"interval-btn " + (show[k] ? "active" : "")} onClick={() => togShow(k)} data-testid={"smcm-mark-" + k}>{l}</button>
+                ))}
+              </span>}
+              {smtOk && <button type="button" className={"interval-btn " + (show.smt ? "active" : "")} onClick={() => togShow("smt")} data-testid="smcm-smt" title="The correlated instrument under the chart with every SMT divergence">SMT pair</button>}
+              {isGold && <button type="button" className={"interval-btn " + (dOiOn ? "active" : "")} onClick={() => setDOiOn((v) => { lsSet("fxDeltaOi", v ? "0" : "1"); return !v; })} data-testid="smcm-delta-oi" title="Gold option OI by strike from Delta Exchange (XAUT), with PCR and max pain (live only)">Delta OI</button>}
+              {isGold && dOiOn && !rp && <DeltaOiNote d={dOi} price={last ? last.close : NaN} dg={digits} expiry={dOiExp} setExpiry={setDOiExp} />}
+              <span style={{ flex: 1 }} />
+              <button type="button" className={"secondary-btn compact" + (rpOpen || rp ? " active" : "")} onClick={() => setRpOpen((v) => !v)} data-testid="smcm-rp-btn" title="Bar replay: pick a day, a month or a year and step through it candle by candle"><RotateCcw size={14} /> Retesting / Bar replay</button>
+              <button type="button" className={"secondary-btn compact" + (full ? " active" : "")} onClick={() => setFull((f) => !f)} data-testid="smcm-full" title="Full screen (F) - Esc to exit">{full ? <><Minimize2 size={14} /> Exit full screen</> : <><Maximize2 size={14} /> Full screen</>}</button>
+            </div>
+            {(rpOpen || rp) && (
+              <div className="smcm-rp" data-testid="smcm-rp">
+                <select className="quad-select" value={rpMode} onChange={(e) => setRpMode(e.target.value)} data-testid="smcm-rp-mode" aria-label="Replay range"><option value="day">Day</option><option value="month">Month</option><option value="year">Year</option></select>
+                {rpMode === "day" && <input type="date" className="gap-search" value={rpDay} max={lastFinishedDayISO()} onChange={(e) => setRpDay(e.target.value)} data-testid="smcm-rp-day" aria-label="Day" />}
+                {rpMode === "month" && <input type="month" className="gap-search" value={rpMonth} onChange={(e) => setRpMonth(e.target.value)} data-testid="smcm-rp-month" aria-label="Month" />}
+                {rpMode === "year" && <select className="quad-select" value={rpYear} onChange={(e) => setRpYear(Number(e.target.value))} data-testid="smcm-rp-year" aria-label="Year">{Array.from({ length: 8 }, (_, i) => Number(lastFinishedDayISO().slice(0, 4)) - i).map((y) => <option key={y} value={y}>{y}</option>)}</select>}
+                <button type="button" className="connect-btn compact" style={{ margin: 0 }} disabled={rpBusy || !sel} onClick={startReplay} data-testid="smcm-rp-start">{rpBusy ? "Loading…" : rp ? "Restart" : "Start replay"}</button>
+                {rp && <>
+                  <button type="button" className="interval-btn" onClick={() => { setPlay(false); setCur(rp.start); }} title="Start of the range">⏮</button>
+                  <button type="button" className="interval-btn" disabled={cur === 0} onClick={() => { setPlay(false); setCur(Math.max(0, cur - 1)); }} data-testid="smcm-rp-prev" title="Previous candle (←)">◀</button>
+                  <button type="button" className={"interval-btn " + (play ? "active" : "")} onClick={() => setPlay((v) => !v)} data-testid="smcm-rp-play" title="Play / pause (Space)">{play ? <Pause size={13} /> : <Play size={13} />}</button>
+                  <button type="button" className="interval-btn" disabled={cur >= rpN - 1} onClick={() => { setPlay(false); setCur(Math.min(rpN - 1, cur + 1)); }} data-testid="smcm-rp-next" title="Next candle (→)">▶</button>
+                  <button type="button" className="interval-btn" onClick={() => { setPlay(false); setCur(rpN - 1); }} title="End of the range">⏭</button>
+                  <select className="quad-select" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Speed">{SMCM_SPEEDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+                  <span className="wl-meta" data-testid="smcm-rp-pos">candle {cur - rp.start + 1}/{rpN - rp.start} · {smcmFmtT(curC.t)}</span>
+                  <button type="button" className="secondary-btn compact" onClick={() => { stopReplay(); setRpOpen(false); }} data-testid="smcm-rp-exit">Exit replay</button>
+                </>}
+                {!rp && <span className="wl-meta">The chart, the STR SMC marking, the SMC summary and the picked strategy use only the candles closed at the replay cursor.</span>}
+                {rpErr && <div className="error-line" style={{ flexBasis: "100%" }}>{rpErr}</div>}
+              </div>
+            )}
+            {!sel ? <div className="pos-empty">Pick or add a symbol on the left.</div> : candErr && !shown.length ? <div className="error-line" data-testid="smcm-cand-err">{candErr}</div> : !shown.length ? <div className="pos-empty"><Loader2 size={13} className="spin-icon" /> loading candles…</div> : (
+              <>
+                <FxBoundary><FxChart candles={shown} tf={tf} digits={digits} symbol={"smcm:" + key} width={chartW} height={smtShow ? Math.round(chartH * 0.6) : chartH}
+                  loadingOlder={loadingOlder} noMore={rp ? true : noMore} onNeedOlder={rp ? undefined : loadOlder} isFull={full} noSmc noGrid
+                  strx={markOk ? { data: mark, show: { ...show, tdo: false, sig: false } } : null}
+                  smtMarks={smtShow && smtOkData ? smtMarksFor(smtOkData.marks, "x", upto || 0) : null} onViewT={smtShow ? setViewT : null}
+                  oiBars={isGold && dOiOn && !rp ? deltaOiBars(dOi) : null} /></FxBoundary>
+                {smtShow && <FxSmtPane data={smtOkData} symbol={sel.code} tf={tf} width={chartW} height={Math.max(220, Math.round(chartH * 0.4))} viewT={viewT} curT={upto || 0} />}
+              </>
+            )}
+          </div>
+          {sel && <SmcmSummary data={summary} busy={sumBusy} tfs={sumTfs} setTfs={setSumTfs} digits={digits} upto={upto} />}
+        </main>
+        {rightOpen && (
+          <aside className="smcm-right" data-testid="smcm-strategies">
+            <div className="panel-title">Strategies (active)</div>
+            <input className="gap-search" style={{ width: "100%", boxSizing: "border-box", marginBottom: 6 }} value={stratQ} onChange={(e) => setStratQ(e.target.value)} placeholder="Filter" aria-label="Filter strategies" />
+            <div className={"smcm-strat " + (strOn ? "on" : "")} role="button" tabIndex={0} onClick={togStr} data-testid="smcm-strat-strsmc" title="The STR SMC marking on the chart (activate / deactivate)">
+              <span className="smcm-dot" /> <b>STR SMC (chart marking)</b> <span className="wl-meta">{strOn ? "ON" : "OFF"}</span>
+            </div>
+            {["Index", "Stock", "Independent"].map((c) => {
+              const list = active.filter((x) => x.cat === c);
+              if (!list.length) return null;
+              return (
+                <div key={c} style={{ marginTop: 6 }}>
+                  <div className="fx-wl-gname">{c}</div>
+                  {list.map((x) => {
+                    const grp = smcmGroup(sel), applies = !grp || stratGroups(x.name).includes(grp);
+                    return (
+                      <div key={x.name} role="button" tabIndex={0} className={"smcm-strat " + (strat === x.name ? "on" : "") + (applies ? "" : " dim")} onClick={() => pickStrat(x.name)} onKeyDown={(e) => { if (e.key === "Enter") pickStrat(x.name); }} data-testid={"smcm-strat-" + x.name.replace(/\W+/g, "-")} title={x.entry}>
+                        <span className="smcm-dot" /> <span>{x.name}</span>
+                        <span className="wl-meta" style={{ marginLeft: "auto", whiteSpace: "nowrap" }}>{[ready(x.name) ? "replay" : "", applies ? "" : "n/a here"].filter(Boolean).join(" · ")}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+            <div className="panel-title" style={{ marginTop: 10 }}>{strat ? strat : "Strategy read-out"}</div>
+            <div className="smcm-strat-box" data-testid="smcm-strat-box"><SmcmStrategyBox name={strat} sel={sel} upto={upto} opts={STK_DEFAULT_OPTS} /></div>
+          </aside>
+        )}
+      </div>
+      <style>{`
+        .smcm-grid { display: grid; grid-template-columns: 250px minmax(0, 1fr) 310px; gap: 12px; padding: 10px 14px; align-items: start; }
+        .smcm-grid.no-right { grid-template-columns: 250px minmax(0, 1fr); }
+        @media (max-width: 1200px) { .smcm-grid, .smcm-grid.no-right { grid-template-columns: 1fr; } }
+        .smcm-wl .watch-row { position: relative; padding-right: 30px; }
+        .smcm-wl .wl-man-x { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); }
+        .smcm-sugg { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 8px; max-height: 320px; overflow: auto; border: 1px solid rgba(250,204,21,0.3); border-radius: 8px; padding: 4px; }
+        .smcm-rp { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 6px; border: 1px dashed rgba(250,204,21,0.45); border-radius: 8px; }
+        .smcm-right { border: 1px solid rgba(128,128,160,0.35); border-radius: 10px; padding: 8px; max-height: calc(100vh - 120px); overflow: auto; position: sticky; top: 8px; }
+        .smcm-strat { display: flex; gap: 6px; align-items: center; padding: 4px 6px; border-radius: 6px; cursor: pointer; font-size: 12px; }
+        .smcm-strat:hover { background: rgba(250,204,21,0.08); }
+        .smcm-strat.on { background: rgba(250,204,21,0.16); outline: 1px solid rgba(250,204,21,0.5); }
+        .smcm-strat.dim { opacity: 0.55; }
+        .smcm-dot { width: 8px; height: 8px; border-radius: 50%; border: 1px solid #94a3b8; flex: 0 0 8px; }
+        .smcm-strat.on .smcm-dot { background: #facc15; border-color: #facc15; }
+        .smcm-strat-box { font-size: 12px; }
+        .smcm-sum-table td, .smcm-sum-table th { white-space: nowrap; font-size: 12px; }
+        .stkrp-panel { border: 1px solid rgba(128,128,160,.35); border-radius: 8px; padding: 8px; margin-bottom: 8px; font-size: 12px; }
+        .stkrp-step { display: flex; gap: 6px; align-items: flex-start; padding: 2px 0; }
+        .stkrp-step.ok .stkrp-ic { color: #16a34a; } .stkrp-step.wait { opacity: 0.75; } .stkrp-step.wait .stkrp-ic { color: #94a3b8; } .stkrp-step.fail { opacity: 0.7; } .stkrp-step.fail .stkrp-ic { color: #dc2626; }
+        .stkrp-ic { width: 14px; font-weight: 800; flex: 0 0 14px; }
+      `}</style>
+    </div>
+  );
+}
+
 function StockBackTestPage({ onBack, variant = "stock" }) {
   const strat = variant === "strategy";
   const [tab, setTab] = useState(() => { const v = lsGet("strBtTab", "scalp"); return ["old", "co2", "smc", "l2d"].includes(v) ? v : "scalp"; });   // strategy page: the scalping test bench / the existing strategies
@@ -12934,7 +14032,9 @@ function StockBackTestPage({ onBack, variant = "stock" }) {
   const [universe, setUniverse] = useState("n50");
   const [only, setOnly] = useState("");
   const [loadAll, setLoadAll] = useState(true);
-  const [opts, setOpts] = useState(STK_DEFAULT_OPTS);
+  // the strategy ticks are remembered on this browser (per page), so a strategy switched off stays off after a reload
+  const [opts, setOpts] = useState(() => { try { const sv = JSON.parse(lsGet(`stkStrats:${variant}`, "null")); if (sv && typeof sv === "object") return { ...STK_DEFAULT_OPTS, strategies: { ...STK_DEFAULT_OPTS.strategies, ...sv } }; } catch (_e) { /* defaults */ } return STK_DEFAULT_OPTS; });
+  useEffect(() => { lsSet(`stkStrats:${variant}`, JSON.stringify(opts.strategies || {})); }, [opts.strategies, variant]);
   const [status, setStatus] = useState("idle"); // idle | planning | running | done | stopped | error
   const [error, setError] = useState("");
   const [plan, setPlan] = useState(null);
@@ -12964,7 +14064,7 @@ function StockBackTestPage({ onBack, variant = "stock" }) {
     return () => window.removeEventListener("beforeunload", h);
   }, [running]);
 
-  const qs = () => { const [s, e] = stkRange(mode, day, month, year); return `start=${s}&end=${e}&universe=${universe}&only=${encodeURIComponent(only)}${strat && extra.trim() ? `&extra=${encodeURIComponent(extra)}` : ""}`; };
+  const qs = () => { const [s, e] = stkRange(mode, day, month, year); const st_ = (opts && opts.strategies) || {}; const needOi = !!(opts && opts.useOi) && (st_.GAP !== false || st_.TREND !== false); return `start=${s}&end=${e}&universe=${universe}&only=${encodeURIComponent(only)}&oi=${needOi ? 1 : 0}${strat && extra.trim() ? `&extra=${encodeURIComponent(extra)}` : ""}`; };
   async function preview() {
     setStatus("planning"); setError("");
     try { const pl = await api(`/api/admin/stk/plan?${qs()}`); setPlan(pl); setStatus("idle"); return pl; }
@@ -13010,6 +14110,7 @@ function StockBackTestPage({ onBack, variant = "stock" }) {
         catch (e) { iss.push({ date: "", stock: st.label, text: `daily candles: ${e.message}` }); done++; continue; } // not saved: a resume tries this stock again
         rows.sort((a, b) => (a.date < b.date ? -1 : 1));
         let oiWarned = false, legWarned = false, complete = true;
+        const dayCache = {};   // this stock's 5-minute candles by date (the previous day of a P.High / P.Low day is often already loaded)
         const note = (d, text) => { const x = { date: d, stock: st.label, text }; iss.push(x); myIss.push(x); };
         for (const d of pl.days) {
           if (stopRef.current || id !== runId.current) { complete = false; break; }
@@ -13019,9 +14120,12 @@ function StockBackTestPage({ onBack, variant = "stock" }) {
           const cands = stockCandidates(rows, ix, o);
           if (!cands.length) continue;
           let candles; // the 5-minute candles of the day, fetched once for all strategies of this stock-day
+          let prevCandles;   // the previous session's 5-minute candles (P.High / P.Low swept: its swing high / low)
           for (const su of cands) {
             let oi = null, oiStatus = "off", score = 1;
-            if (o.useOi) {
+            const noOi = !!STK_NO_OI[su.strategy];
+            if (noOi) oiStatus = "not used";
+            if (o.useOi && !noOi) {
               try {
                 const r = await api(`/api/admin/stk/oi?code=${encodeURIComponent(st.code)}&date=${d.date}&side=${su.oiSide}&prev_close=${su.oiLevel}`);
                 if (r && r.ok) { oi = r; oiStatus = "ok"; score = r.near ? 2 : 1; }
@@ -13029,12 +14133,20 @@ function StockBackTestPage({ onBack, variant = "stock" }) {
               } catch (e) { oiStatus = "unavailable"; if (!oiWarned) { note(d.date, `open interest: ${e.message}`); oiWarned = true; } }
             }
             const sg = { code: st.code, label: st.label, date: d.date, weekday: d.weekday, ...su, prev, open, score, oi, oiStatus, candles: null, leg: null };
-            if (loadAllV || score >= eff) {
+            if (loadAllV || noOi || score >= eff) {
               if (candles === undefined) {
-                try { candles = (await api(`/api/admin/stk/intraday?code=${encodeURIComponent(st.code)}&exchange=${st.exchange}&date=${d.date}`)).rows || []; }
+                try { candles = (await api(`/api/admin/stk/intraday?code=${encodeURIComponent(st.code)}&exchange=${st.exchange}&date=${d.date}`)).rows || []; dayCache[d.date] = candles; }
                 catch (e) { candles = null; note(d.date, `5-minute candles: ${e.message}`); }
               }
               sg.candles = candles;
+              if (su.strategy === "PH" || su.strategy === "PL") {
+                if (prevCandles === undefined) {
+                  const pd = prev.date;
+                  try { prevCandles = dayCache[pd] || (await api(`/api/admin/stk/intraday?code=${encodeURIComponent(st.code)}&exchange=${st.exchange}&date=${pd}`)).rows || []; dayCache[pd] = prevCandles; }
+                  catch (e) { prevCandles = null; note(d.date, `previous day 5-minute candles: ${e.message}`); }
+                }
+                sg.prevCandles = prevCandles;
+              }
             }
             if (o.optSell && score >= 2 && oi && sg.candles) {
               try { sg.leg = await fetchLeg(sg, o, lotCache); }
@@ -13247,6 +14359,7 @@ function StockBackTestPage({ onBack, variant = "stock" }) {
           <label className="auto-row"><input type="checkbox" data-testid="stk-use-oi" checked={opts.useOi} onChange={(e) => setOpt("useOi", e.target.checked)} /><span>Use open interest for the score (more broker calls)</span></label>
           <label className="auto-row"><input type="checkbox" data-testid="stk-load-all" checked={loadAll} onChange={(e) => setLoadAll(e.target.checked)} /><span>Also load score-1 days (lets you compare score 1 with 2)</span></label>
           <label className="auto-row"><input type="checkbox" data-testid="stk-be" checked={opts.breakeven} onChange={(e) => setOpt("breakeven", e.target.checked)} /><span>Move SL to entry after +{opts.beAtR}R</span></label>
+          <label className="auto-row" title="P.High / P.Low swept: at TP1 the stop goes to the entry, then it follows every new 5-minute swing low (BUY) / swing high (SELL) made after the entry, once that swing is confirmed by 2 closed candles. TP2 stays the exit target."><input type="checkbox" data-testid="stk-c1trail" checked={opts.case1Trail !== false} onChange={(e) => setOpt("case1Trail", e.target.checked)} /><span>P.High / P.Low swept: after TP1, stop to entry then trail behind 5-min swings</span></label>
           <label className="auto-row"><input type="checkbox" data-testid="stk-skip" checked={opts.skipFirst} onChange={(e) => setOpt("skipFirst", e.target.checked)} /><span>No entries before 9:30</span></label>
         </div>
         <div className="wl-meta"><b>Option selling</b> (score-2 trades only, ONE lot: sell the PE for a BUY / the CE for a SELL, a few strikes above the max-OI strike, when the stock trade is entered; buy it back when the stock trade is closed)</div>
@@ -13267,6 +14380,12 @@ function StockBackTestPage({ onBack, variant = "stock" }) {
           {plan && <span className="wl-meta" data-testid="stk-plan">{plan.days.length} trading days · {plan.stocks.length} stocks · about {plan.est_calls} broker calls the first time (finished days are then kept, so a re-run is fast) · {plan.broker}</span>}
         </div>
         {plan && plan.warnings.map((w, i) => <div key={i} className="pos-down" style={{ margin: "6px 0" }}>{w}</div>)}
+        {(opts.strategies.PH !== false || opts.strategies.PL !== false) && (
+          <details style={{ margin: "6px 0" }} data-testid="stk-replay-box" open={lsGet("stkReplayOpen", "1") !== "0"} onToggle={(e) => lsSet("stkReplayOpen", e.currentTarget.open ? "1" : "0")}>
+            <summary><b>Candle replay</b> - watch every ticked strategy day by day, candle by candle, with each check ticking off (loads by itself when a run starts)</summary>
+            <StkReplay month={month} stockHint={only || extra} opts={opts} stocks={plan ? plan.stocks : []} autoKey={running ? runId.current : 0} />
+          </details>
+        )}
         {error && <div className="pos-down" data-testid="stk-error" style={{ margin: "6px 0" }}>{error}</div>}
         {savedMsg && <div className="wl-meta" data-testid="stk-saved-msg" style={{ margin: "6px 0" }}>{savedMsg}</div>}
         {!running && saved.some((r) => r.status === "interrupted") && signals.length === 0 && (() => { const r = saved.find((x) => x.status === "interrupted"); return (
@@ -13334,7 +14453,7 @@ function StockBackTestPage({ onBack, variant = "stock" }) {
 
           <div className="panel-title" style={{ marginTop: 12 }}>Trades ({res.trades.length})</div>
           <table className="sr-table" data-testid="stk-trades"><thead><tr><th>Date</th><th>Stock</th><th>Strategy</th><th>Side</th><th>Score</th><th>Max-OI strike</th><th>Entry time</th><th>Entry</th><th>SL</th><th>Target</th><th>Qty</th><th>Exit</th><th>Reason</th><th>P&amp;L</th><th>R</th></tr></thead>
-            <tbody>{res.trades.slice(0, showAll ? 5000 : 100).map((t, i) => <tr key={i}><td>{t.date}</td><td>{t.stock}</td><td>{t.setup}</td><td>{t.side}</td><td>{t.score}</td><td data-testid="stk-oi-cell" title={t.oi_dist != null ? `${t.oi_dist}% from the reference price` : ""}>{t.oi_strike != null ? `${t.oi_strike} ${t.oi_side} · ${t.oi_lakh}L` : "—"}</td><td>{t.entry_time}</td><td>{fmt2(t.entry)}</td><td title={t.sl_basis}>{fmt2(t.sl)}</td><td>{t.tp == null ? (opts.tpMode === "trail" ? "trail" : "—") : fmt2(t.tp)}</td><td>{t.qty}</td><td>{fmt2(t.exit)} {t.exit_time}</td><td>{t.exit_reason}</td><td className={cls(t.pnl)}>{fmtSigned(t.pnl)}</td><td className={cls(t.pnl_r)}>{t.pnl_r.toFixed(2)}</td></tr>)}</tbody></table>
+            <tbody>{res.trades.slice(0, showAll ? 5000 : 100).map((t, i) => <tr key={i}><td>{t.date}</td><td>{t.stock}</td><td>{t.setup}</td><td>{t.side}</td><td>{t.score}</td><td data-testid="stk-oi-cell" title={t.oi_dist != null ? `${t.oi_dist}% from the reference price` : ""}>{t.oi_strike != null ? `${t.oi_strike} ${t.oi_side} · ${t.oi_lakh}L` : "—"}</td><td>{t.entry_time}</td><td>{fmt2(t.entry)}</td><td title={t.sl_basis}>{fmt2(t.sl)}</td><td>{t.tp == null ? (opts.tpMode === "trail" ? "trail" : "—") : fmt2(t.tp)}</td><td>{t.qty}</td><td>{fmt2(t.exit)} {t.exit_time}</td><td title={t.trail_text ? `stop moves: ${t.trail_text}` : ""}>{t.exit_reason}{t.trail && t.trail.length > 1 ? <span className="watch-name"> · SL {fmt2(t.sl_now)}</span> : null}</td><td className={cls(t.pnl)}>{fmtSigned(t.pnl)}</td><td className={cls(t.pnl_r)}>{t.pnl_r.toFixed(2)}</td></tr>)}</tbody></table>
           {res.trades.length > 100 && <button type="button" className="secondary-btn compact" onClick={() => setShowAll((v) => !v)}>{showAll ? "Show the first 100" : `Show all ${res.trades.length}`}</button>}
           {(issues.length > 0 || res.skipped.length > 0) && <div className="wl-meta" data-testid="stk-issues" style={{ marginTop: 8 }}>{issues.length + res.skipped.length} note(s) (kept in the Excel “Run log”): {[...issues, ...res.skipped].slice(0, 3).map((x) => `${x.stock} ${x.date}: ${x.text}`).join(" · ")}</div>}
         </>)}
@@ -14065,7 +15184,7 @@ function fxMerge(prev, add) {
   const m = new Map(); for (const c of prev) m.set(c.t, c); for (const c of add) m.set(c.t, c);
   return Array.from(m.values()).sort((a, b) => a.t - b.t);
 }
-const FX_TF_SEC = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400 };
+const FX_TF_SEC = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800, MN1: 2592000 };
 const FX_TOOLS = [["cursor", "Cursor"], ["hline", "Horizontal line"], ["vline", "Vertical line"], ["trend", "Trend line"], ["ray", "Ray"], ["rect", "Rectangle"], ["fib", "Fib retracement"], ["text", "Note"]];
 const FX_FIBS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 function fxEmaArr(v, n) { const out = new Array(v.length).fill(null); const k = 2 / (n + 1); let e = null, s = 0; for (let i = 0; i < v.length; i++) { if (i < n - 1) { s += v[i]; continue; } if (e === null) { s += v[i]; e = s / n; } else e = v[i] * k + e * (1 - k); out[i] = e; } return out; }
@@ -14075,11 +15194,63 @@ function fxHeikin(cs) { const out = []; cs.forEach((c, i) => { const cl = (c.ope
 function fxFmtT(t, tf, long = false) {
   const d = new Date(t * 1000), p2 = (n) => String(n).padStart(2, "0");
   const date = `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}`;
-  return tf === "D1" ? date : long ? `${date} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}` : `${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
+  return tf === "D1" || tf === "W1" || tf === "MN1" ? date : long ? `${date} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}` : `${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
 }
 const FX_AXIS_W = 66, FX_TIME_H = 22;
 
-function FxChart({ candles, tf, digits = 2, symbol, width = 900, height = 520, loadingOlder = false, noMore = false, onNeedOlder, positions = [], bid = null, ask = null, jumpTo = null, onPickPrice = null, isFull = false, co2 = null, smcs = null, strx = null, strSig = null, noSmc = false, noGrid = false, smtMarks = null, onViewT = null, viewT = null, bare = false }) {
+// Delta Exchange gold (XAUT) option OI by strike for the MT5 gold chart: read every 60 s while shown
+function useDeltaGoldOi(on, expiry = "") {
+  const [d, setD] = useState(null);
+  useEffect(() => {
+    if (!on) return undefined;
+    let dead = false;
+    const run = () => { if (typeof document !== "undefined" && document.hidden) return; api(`/api/delta/gold-oi?expiry=${encodeURIComponent(expiry || "all")}`).then((x) => { if (!dead) setD(x); }).catch((e) => { if (!dead) setD({ error: e.message }); }); };
+    run(); const id = setInterval(run, 60000);
+    return () => { dead = true; clearInterval(id); };
+  }, [on, expiry]);
+  return on ? d : null;
+}
+const deltaOiBars = (d) => {
+  if (!d || d.error || !d.rows) return null;
+  const sel = (d.expiry_list || []).filter((x) => (d.selected || []).includes(x.date)).map((x) => x.label.split(" ")[0]);
+  return { ...d, expiry: d.all ? "All" : sel.join(" + ") || d.expiry, label: `Delta ${d.asset || "XAUT"} OI` };
+};
+const fxIsGold = (sym) => /XAU|GOLD/i.test(String(sym || ""));
+function DeltaOiNote({ d, price, dg = 2, expiry, setExpiry }) {
+  const [open, setOpen] = useState(false);
+  if (!d) return <span className="wl-meta">Delta OI loading…</span>;
+  if (d.error) return <span className="pos-down" data-testid="fx-oi-err">Delta OI: {d.error}</span>;
+  const list = d.expiry_list || (d.expiries || []).map((x) => ({ date: x, label: x }));
+  const selSet = new Set(d.selected || []);
+  const allOn = !!d.all;
+  const toggle = (date) => {
+    const cur = allOn ? list.map((x) => x.date) : [...selSet];
+    const nx = cur.includes(date) ? cur.filter((x) => x !== date) : [...cur, date];
+    setExpiry(!nx.length || nx.length === list.length ? "all" : nx.sort().join(","));
+  };
+  const lbl = allOn ? "All" : list.filter((x) => selSet.has(x.date)).map((x) => x.label.split(" ")[0]).join(" + ") || "All";
+  return (
+    <span className="wl-meta" data-testid="fx-oi-note" style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+      <span style={{ position: "relative" }}>
+        <button type="button" className="gt-select" onClick={() => setOpen((v) => !v)} data-testid="fx-oi-exp" title="Option expiries in the OI bars (as on Delta Exchange)">OI expiry: {lbl} ▾</button>
+        {open && (
+          <span className="fx-oi-exp-menu" data-testid="fx-oi-exp-menu" onMouseLeave={() => setOpen(false)}>
+            <label className="auto-row"><input type="checkbox" checked={allOn} onChange={() => setExpiry("all")} /><span>All</span></label>
+            {list.map((x) => <label key={x.date} className="auto-row"><input type="checkbox" checked={allOn || selSet.has(x.date)} onChange={() => toggle(x.date)} data-testid={"fx-oi-exp-" + x.date} /><span>{x.label}</span></label>)}
+          </span>
+        )}
+      </span>
+      <span>Delta {d.asset} spot {d.spot ? `$${Number(d.spot).toFixed(2)}` : "—"}{d.spot && Number.isFinite(price) ? ` (chart ${(price - d.spot >= 0 ? "+" : "")}${(price - d.spot).toFixed(dg)})` : ""}</span>
+      <b className="dg-blink" style={{ color: PCR_GOLD }} data-testid="fx-oi-note-pcr">PCR {pcrFmt(d.pcr)}</b> <b className="dg-blink" style={{ color: "#9333ea" }} data-testid="fx-oi-note-mp">Max pain {d.max_pain ?? "—"}</b>
+      <style>{`.dg-blink { animation: dgBlink 1.1s ease-in-out infinite; } @keyframes dgBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+        @media (prefers-reduced-motion: reduce) { .dg-blink { animation: none; } }
+        .fx-oi-exp-menu { position: absolute; z-index: 60; top: 100%; left: 0; margin-top: 3px; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; min-width: 210px; background: #1b1d2e; border: 1px solid rgba(250,204,21,.45); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+        .fx-oi-exp-menu .auto-row { color: #f59e0b; white-space: nowrap; font-size: 12px; }`}</style>
+    </span>
+  );
+}
+
+function FxChart({ candles, tf, digits = 2, symbol, width = 900, height = 520, loadingOlder = false, noMore = false, onNeedOlder, positions = [], bid = null, ask = null, jumpTo = null, onPickPrice = null, isFull = false, co2 = null, smcs = null, strx = null, strSig = null, noSmc = false, noGrid = false, smtMarks = null, onViewT = null, viewT = null, bare = false, oiBars = null }) {
   const dg = digits;
   const [vis, setVis] = useState({ n: 110, last: null });             // last = index of the right-most visible bar (null = follow the latest)
   const [type, setType] = useState(() => lsGet("fxType", "candles"));
@@ -14160,6 +15331,38 @@ function FxChart({ candles, tf, digits = 2, symbol, width = 900, height = 520, l
   if (yv.off || yv.zoom !== 1) { const rg = pmax - pmin, mid = (pmax + pmin) / 2 + yv.off * rg, half = (rg / 2) * yv.zoom; pmin = mid - half; pmax = mid + half; }
   const yOf = (p) => ((pmax - p) / (pmax - pmin)) * mainH;
   const pOfY = (y) => pmax - (y / mainH) * (pmax - pmin);
+  // option OI by strike from the right edge of the plot (gold: Delta Exchange XAUT options), CE red upper half / PE green lower half,
+  // per-strike PCR in golden yellow, the max pain line and the totals - the same picture as the index / stock OI bars
+  const oiEls = [];
+  if (oiBars && oiBars.rows && oiBars.rows.length && pmax > pmin) {
+    const all = oiBars.rows, ks = all.map((r) => r.strike);
+    const gap = ks.length > 1 ? Math.min(...ks.slice(1).map((k, i) => k - ks[i]).filter((d) => d > 0)) : (pmax - pmin) / 10;
+    const rows = all.filter((r) => r.strike >= pmin && r.strike <= pmax);
+    const mx = Math.max(1, ...rows.flatMap((r) => [r.call || 0, r.put || 0]));
+    const ow = Math.min(plotW * 0.28, 240), bandPx = (gap / (pmax - pmin)) * mainH, hh = Math.max(1, Math.min(9, bandPx / 2 - 0.5));
+    const fm = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(0)}K` : v.toFixed(0));
+    const topC = rows.reduce((b, r) => ((r.call || 0) > (b ? b.call : 0) ? r : b), null), topP = rows.reduce((b, r) => ((r.put || 0) > (b ? b.put : 0) ? r : b), null);
+    rows.forEach((r) => {
+      const yc = yOf(r.strike), cw = ((r.call || 0) / mx) * ow, pw = ((r.put || 0) / mx) * ow;
+      oiEls.push(<g key={"oi" + r.strike} data-testid="fx-oi-row">
+        {r.call > 0 && <rect x={plotW - cw} y={yc - hh} width={cw} height={hh} fill="#dc2626" fillOpacity={r === topC ? 0.85 : 0.42}><title>{`${r.strike} CALL OI $${fm(r.call)}`}</title></rect>}
+        {r.put > 0 && <rect x={plotW - pw} y={yc} width={pw} height={hh} fill="#16a34a" fillOpacity={r === topP ? 0.85 : 0.42}><title>{`${r.strike} PUT OI $${fm(r.put)}`}</title></rect>}
+        {bandPx >= 9 && <text x={plotW - 3} y={yc + 3} textAnchor="end" fontSize="9" fontWeight="600" fill="#111827" stroke="rgba(255,255,255,0.8)" strokeWidth="2.5" paintOrder="stroke">{r.strike}</text>}
+        {bandPx >= 9 && r.call > 0 && r.put > 0 && <text {...(() => { const q = pcrPos(plotW, Math.max(cw, pw), bandPx >= 9 ? 30 : 0); return { x: q.x, textAnchor: q.anchor }; })()} y={yc + 3} fontSize="9" fontWeight="700" fill={PCR_GOLD} stroke="rgba(255,255,255,0.85)" strokeWidth="2.5" paintOrder="stroke" data-testid="fx-oi-strike-pcr"><title>{`${r.strike} PCR = put OI / call OI`}</title>{pcrFmt(r.put / r.call)}</text>}
+        {r === topC && <text x={plotW - cw - 3} y={yc - 2} textAnchor="end" fontSize="9" fontWeight="700" fill="#b91c1c" stroke="#fff" strokeWidth="2" paintOrder="stroke">CE ${fm(r.call)}</text>}
+        {r === topP && <text x={plotW - pw - 3} y={yc + 9} textAnchor="end" fontSize="9" fontWeight="700" fill="#15803d" stroke="#fff" strokeWidth="2" paintOrder="stroke">PE ${fm(r.put)}</text>}
+      </g>);
+    });
+    const mp = oiBars.max_pain;
+    if (mp != null) {
+      const ym = yOf(mp);
+      if (ym >= 0 && ym <= mainH) oiEls.push(<g key="oimp" data-testid="fx-oi-maxpain"><line x1={0} x2={plotW} y1={ym} y2={ym} stroke="#9333ea" strokeWidth={1.4} strokeDasharray="6 4" /><text x={6} y={ym - 4} fontSize="10.5" fontWeight="800" fill="#9333ea" stroke="#fff" strokeWidth="2.5" paintOrder="stroke">Max pain {mp}</text></g>);
+      else oiEls.push(<text key="oimp" x={6} y={ym < 0 ? 24 : mainH - 6} fontSize="10.5" fontWeight="800" fill="#9333ea" data-testid="fx-oi-maxpain">{ym < 0 ? "▲" : "▼"} Max pain {mp} (off the chart)</text>);
+    }
+    oiEls.push(<text key="oihd" x={plotW - 4} y={12} textAnchor="end" fontSize="10.5" fontWeight="700" stroke="#fff" strokeWidth="3" paintOrder="stroke" data-testid="fx-oi-head">
+      <tspan fill="#64748b">{oiBars.label || "OI"}{oiBars.expiry ? ` · exp ${oiBars.expiry}` : ""} · </tspan><tspan fill="#dc2626">Calls ${fm(oiBars.calls || 0)}</tspan><tspan fill="#64748b"> · </tspan><tspan fill="#16a34a">Puts ${fm(oiBars.puts || 0)}</tspan>
+      <tspan fill="#64748b"> · </tspan><tspan fill={PCR_GOLD} data-testid="fx-oi-pcr">PCR {pcrFmt(oiBars.pcr)}</tspan><tspan fill="#64748b"> · </tspan><tspan fill="#9333ea">Max pain {mp ?? "—"}</tspan></text>);
+  }
 
   const emaLens = useMemo(() => emaIn.split(/[ ,]+/).map(Number).filter((x) => x >= 2 && x <= 500).slice(0, 5), [emaIn]);
   const closes = useMemo(() => cs.map((x) => x.close), [cs]);
@@ -14508,6 +15711,7 @@ function FxChart({ candles, tf, digits = 2, symbol, width = 900, height = 520, l
             {emaSeries.map((s, k) => <path key={"e" + k} d={lineD(s)} fill="none" stroke={emaCols[k % 5]} strokeWidth={1.3} data-testid="fx-ema-line" />)}
             {smaSeries.map((s, k) => <path key={"s" + k} d={lineD(s)} fill="none" stroke={k ? "#111827" : "#64748b"} strokeWidth={1.3} />)}
             {boll && [0, 1, 2].map((q) => <path key={"b" + q} d={lineD(boll, (v) => (v ? v[q] : null))} fill="none" stroke="#6366f1" strokeWidth={q === 1 ? 0.8 : 1} strokeDasharray={q === 1 ? "3 3" : "0"} />)}
+            {oiEls}
             {smcEls.filter((e) => e && e.key && !String(e.key).match(/^(kz|pd|fvg|ob)/))}
             {strEls}
             {co2 && co2.blocks && sec <= 300 && (() => {
@@ -15288,11 +16492,16 @@ function ForexScreen({ onBack }) {
   const boxRef = useRef(null);
   const visible = () => typeof document === "undefined" || !document.hidden;
   const ny = Number(lsGet("fxNyShift", "7")) || 7;
+  const [dOiOn, setDOiOn] = useState(() => lsGet("fxDeltaOi", "1") !== "0");   // gold: Delta Exchange option OI bars on the chart
+  const [dOiExp, setDOiExpRaw] = useState(() => lsGet("fxDeltaExp", "all"));
+  const setDOiExp = (v) => { setDOiExpRaw(v); lsSet("fxDeltaExp", v); };
 
   const refreshStatus = useCallback(async () => { try { setSt(await api("/api/mt5/status")); } catch (e) { setSt({ connected: false, error: e.message }); } }, []);
   useEffect(() => { refreshStatus(); }, [refreshStatus]);
   const connected = !!(st && st.connected);
   const symbol = sel && sel.symbol;
+  const isGold = !!sel && (sel.base === "XAUUSD" || fxIsGold(symbol));
+  const dOi = useDeltaGoldOi(connected && page === "screen" && isGold && dOiOn, dOiExp);
 
   // watchlist: one call for every instrument (server caches 1.5 s); paused while the tab is hidden
   useEffect(() => {
@@ -15482,6 +16691,8 @@ function ForexScreen({ onBack }) {
                     <button key={k} type="button" className={"interval-btn " + (showX[k] ? "active" : "")} onClick={() => togShow(k)} data-testid={"fx-mark-" + k}>{l}</button>
                   ))}
                 </span>
+                {isGold && <button type="button" className={"interval-btn " + (dOiOn ? "active" : "")} onClick={() => setDOiOn((v) => { lsSet("fxDeltaOi", v ? "0" : "1"); return !v; })} data-testid="fx-delta-oi" title="Gold option OI by strike from Delta Exchange (XAUT), with PCR and max pain">Delta OI</button>}
+                {isGold && dOiOn && <DeltaOiNote d={dOi} price={tick ? tick.bid : NaN} dg={dg} expiry={dOiExp} setExpiry={setDOiExp} />}
                 <span style={{ flex: 1 }} />
                 <button type="button" className={"secondary-btn compact" + (full ? " active" : "")} onClick={() => setFull((f) => !f)} data-testid="fx-scr-full" title="Full screen (F) - the drawing tools, timeframes and markings stay available; Esc to exit">{full ? <><Minimize2 size={14} /> Exit full screen</> : <><Maximize2 size={14} /> Full screen</>}</button>
               </div>
@@ -15491,7 +16702,8 @@ function ForexScreen({ onBack }) {
                 <FxBoundary><FxChart candles={candles} tf={tf} digits={dg} symbol={symbol || ""} width={chartW} height={show.smt ? Math.round(chartH * 0.58) : chartH}
                   loadingOlder={loadingOlder} noMore={noMore} onNeedOlder={loadOlder} bid={tick ? tick.bid : null} ask={tick ? tick.ask : null} isFull={full}
                   strx={mark && mark.symbol === symbol && mark.timeframe === tf ? { data: mark, show: showX } : null} strSig={show.sig ? strData : null} noSmc noGrid
-                  smtMarks={show.smt && smtData && smtData.symbol === symbol && smtData.timeframe === tf ? smtMarksFor(smtData.marks, "x") : null} onViewT={show.smt ? setViewT : null} /></FxBoundary>
+                  smtMarks={show.smt && smtData && smtData.symbol === symbol && smtData.timeframe === tf ? smtMarksFor(smtData.marks, "x") : null} onViewT={show.smt ? setViewT : null}
+                  oiBars={isGold && dOiOn ? deltaOiBars(dOi) : null} /></FxBoundary>
                 {show.smt && <FxSmtPane data={smtData && smtData.symbol === symbol && smtData.timeframe === tf ? smtData : null} symbol={symbol} tf={tf} width={chartW} height={Math.max(260, Math.round(chartH * 0.42))} viewT={viewT} />}
                 </>
               )}
@@ -16063,6 +17275,7 @@ const AZ_CSS = `
         .az-table td, .az-table th { padding: 5px 7px; }
         .az-table .num { text-align: right; font-family: var(--font-mono); white-space: nowrap; }
         .az-table tr.az-click { cursor: pointer; } .az-table tr.az-click:hover td { background: var(--panel-2); }
+        .az-table .az-intra-btn { padding: 2px 8px !important; font-size: 11px !important; white-space: nowrap; min-height: 0; }
         .az-table tr.az-now td { background: var(--accent-dim); font-weight: 700; }
         .az-ellip { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
         .az-flags { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; font-size: 12.5px; }
@@ -16232,10 +17445,20 @@ function AzStockReport({ r }) {
   );
 }
 
+// "Intraday view" column: opens the stock on the Intraday Stock Screening page (candles + chart) when a broker is connected.
+// Set by StockAnalyzerPage on every render (null = no broker app around, e.g. a limited user).
+let AZ_INTRA = null;
+const AZ_INTRA_COL = () => (AZ_INTRA ? [{ k: "_intra", label: "Intraday view", title: "Open this stock's intraday candles and chart on the Intraday Stock Screening page", fmt: (r) => (
+  <button type="button" className="secondary-btn compact az-intra-btn" disabled={!AZ_INTRA.ok} data-testid={"az-intra-" + r.symbol}
+    title={AZ_INTRA.ok ? `Open ${r.symbol} on Intraday Stock Screening (candles + chart)` : "Connect a broker first (Back to trading app) to see the intraday chart"}
+    onClick={(e) => { e.stopPropagation(); if (AZ_INTRA && AZ_INTRA.ok) AZ_INTRA.open(r.symbol, r.name); }}>
+    <BarChart3 size={13} style={{ verticalAlign: "-2px" }} /> Chart
+  </button>), sortVal: () => 0 }] : []);
 const AZ_ROW_COLS = (extra = [], opt = {}) => [
   { k: "rank", label: "#", num: true, fmt: (r) => r.rank ?? "" },
   { k: "symbol", label: "Stock", fmt: (r) => <span title={r.name}><b>{r.symbol}</b></span> },
   { k: "sector", label: "Sector", cls: opt.sectorCls, fmt: (r) => <span className="az-ellip" title={opt.sectorTitle ? opt.sectorTitle(r) : r.sector}>{r.sector || "—"}</span> },
+  ...AZ_INTRA_COL(),
   { k: "price", label: "Price", num: true, fmt: (r) => azN(r.price) },
   ...extra,
   { k: "smc_bias", label: "SMC", fmt: (r) => <span className={azBiasCls(r.smc_bias)}>{r.smc_bias || "—"}</span> },
@@ -16284,6 +17507,7 @@ const AZ_PICK_COL = (side) => ({ k: side === "SELL" ? "_S" : "_L", label: side =
 const AZ_COMPACT_COLS = (pcol, riskFirst = false) => [
   { k: "rank", label: "#", num: true, fmt: (r) => r.rank ?? "" },
   { k: "symbol", label: "Stock", fmt: (r) => <span title={`${r.name || ""} · ${r.sector || ""}`}><b>{r.symbol}</b></span> },
+  ...AZ_INTRA_COL(),
   { k: "price", label: "Price", num: true, fmt: (r) => azN(r.price) },
   pcol,
   { k: "score", label: "Score", num: true, fmt: (r) => <span className={azScoreCls(r.score)}>{azN(r.score, 1)}</span> },
@@ -16308,7 +17532,8 @@ const AZ_DEEP_EXTRA = [
   { k: "pe", label: "P/E", num: true, fmt: (r) => azN(r.pe, 1) },
 ];
 
-function StockAnalyzerPage({ onBack = null, isAdmin = false, openReq = null, limited = false }) {
+function StockAnalyzerPage({ onBack = null, isAdmin = false, openReq = null, limited = false, onIntraday = null, canIntraday = false }) {
+  AZ_INTRA = onIntraday ? { open: onIntraday, ok: !!canIntraday } : null;
   const [tab, setTab] = useState(() => lsGet("azTab", "stock"));
   const [status, setStatus] = useState(null);
   const [err, setErr] = useState("");
@@ -16883,14 +18108,41 @@ function AdminPnl() {
 // Admin > Strategies > Active: strategies the admin switched off (by name). Read by every bot in the browser (index bot,
 // index back test, stock list / bot / alerts) through stratOff(); the Forex bots check it on the server.
 let STRAT_OFF = {};
+let STRAT_GRP = {};          // Applies to: {strategy name: [group keys]} saved by the admin
+let STRAT_GRP_DEF = {};      // server defaults (Forex strategies)
 const stratSubs = new Set();
-const stratOff = (name) => !!STRAT_OFF[name];
+// "Applies to" groups: NSE Index / Stocks / Stock Option, Forex watchlist groups
+const STRAT_GROUP_TREE = [
+  { seg: "NSE", items: [["nse_index", "Index"], ["nse_stock", "Stocks"], ["nse_option", "Stock Option"]] },
+  { seg: "Forex", items: [["fx_commodity", "Commodity"], ["fx_bitcoin", "Bitcoin"], ["fx_currency", "Currency"], ["fx_indexes", "Indexes"]] },
+];
+const STRAT_GROUP_LABEL = Object.fromEntries(STRAT_GROUP_TREE.flatMap((g) => g.items.map(([k, l]) => [k, `${g.seg} · ${l}`])));
+function stratDefaultGroups(name) {
+  const x = ALL_STRATEGIES.find((r) => r.name === name);
+  if (!x) return [];
+  if (x.cat === "Index") return ["nse_index"];
+  if (x.cat === "Stock") return ["nse_stock"];
+  if (STRAT_GRP_DEF[name]) return STRAT_GRP_DEF[name];
+  if (/Scalping 15min to 1min/.test(name)) return ["nse_index", "nse_stock"];
+  return [];
+}
+const stratGroups = (name) => (Array.isArray(STRAT_GRP[name]) ? STRAT_GRP[name] : stratDefaultGroups(name));
+// Off for the browser bots: switched off (Active), or its NSE group unticked under Applies to (index -> Index, stock -> Stocks)
+const stratOff = (name) => {
+  if (STRAT_OFF[name]) return true;
+  const x = ALL_STRATEGIES.find((r) => r.name === name);
+  if (x && x.cat === "Index") return !stratGroups(name).includes("nse_index");
+  if (x && x.cat === "Stock") return !stratGroups(name).includes("nse_stock");
+  return false;
+};
+function takeStratState(d) {
+  if (d.active) STRAT_OFF = Object.fromEntries(Object.entries(d.active || {}).filter(([, v]) => v === false).map(([k]) => [k, true]));
+  if (d.groups) STRAT_GRP = d.groups || {};
+  if (d.group_defaults) STRAT_GRP_DEF = d.group_defaults || {};
+  stratSubs.forEach((f) => f({ ...STRAT_OFF, __grp: STRAT_GRP }));
+}
 async function loadStratActive() {
-  try {
-    const d = await api("/api/strategies/active");
-    STRAT_OFF = Object.fromEntries(Object.entries(d.active || {}).filter(([, v]) => v === false).map(([k]) => [k, true]));
-    stratSubs.forEach((f) => f(STRAT_OFF));
-  } catch (_e) { /* keep the last map */ }
+  try { takeStratState(await api("/api/strategies/active")); } catch (_e) { /* keep the last map */ }
 }
 function useStratOff() {
   const [m, setM] = useState(STRAT_OFF);
@@ -16916,8 +18168,8 @@ const ALL_STRATEGIES = [
   // ---- 2. Stock (Intraday Stock Screening scanned list: Telegram alerts, paper / real stock bot, and the Stock back test) ----
   { cat: "Stock", name: "Gap up tradable", side: "BUY", entry: "Previous day RED (close < open) and today's open ABOVE the previous open: buy at the previous day's open.", sl: "Not applied in the list (option in the stock back test)", target: "Not applied in the list (option in the stock back test)", where: "Intraday Stock Screening · Stock back test", status: "Live list · bot · Telegram", extra: "Trade score 2 = highest-PUT-OI strike within 1.5 % of the previous close" },
   { cat: "Stock", name: "Gap down tradable", side: "SELL", entry: "Previous day GREEN and today's open BELOW the previous open: sell at the previous day's open.", sl: "Not applied in the list (option in the stock back test)", target: "Not applied in the list (option in the stock back test)", where: "Intraday Stock Screening · Stock back test", status: "Live list · bot · Telegram", extra: "Trade score 2 = highest-CALL-OI strike within 1.5 % of the previous close" },
-  { cat: "Stock", name: "P.High swept", side: "SELL", entry: "Price sweeps the previous high, then a 5-minute candle closes back through the previous close (or open): entry at that close. No entry after 14:30.", sl: "Structure stop (shown in the SL column)", target: "Not applied in the list", where: "Intraday Stock Screening · Stock back test", status: "Live list · bot · Telegram", extra: "" },
-  { cat: "Stock", name: "P.Low swept", side: "BUY", entry: "Price sweeps the previous low, then a 5-minute candle closes back through the previous close (or open): entry at that close. No entry after 14:30.", sl: "Structure stop (shown in the SL column)", target: "Not applied in the list", where: "Intraday Stock Screening · Stock back test", status: "Live list · bot", extra: "" },
+  { cat: "Stock", name: "P.High swept", side: "SELL", entry: "Case 1 (mirror of P.Low swept): on today's 5-minute candles - 1. a 5-minute close below the previous day close; 2. CHoCH: a close below the previous day's most recent 5-minute swing low; 3. then the previous day HIGH is swept; 4. IDM = the low of the candle before the highest candle of the sweep: entry when the price trades below it. No entry after 14:30.", sl: "Today's high", target: "TP1 = today's recent low (stop moves to the entry there) · TP2 = the next 5-minute swing low below (previous day), else the previous day low", where: "Intraday Stock Screening · Stock back test", status: "Live list · bot · Telegram", extra: "Case 2 to follow" },
+  { cat: "Stock", name: "P.Low swept", side: "BUY", entry: "Case 1: on today's 5-minute candles - 1. a 5-minute close above the previous day close; 2. CHoCH: a close above the previous day's most recent 5-minute swing high; 3. then the previous day LOW is swept; 4. IDM = the high of the candle before the lowest candle of the sweep: entry when the price trades above it. No entry after 14:30.", sl: "Today's low", target: "TP1 = today's recent high (stop moves to the entry there) · TP2 = the next 5-minute swing high above (previous day), else the previous day high", where: "Intraday Stock Screening · Stock back test", status: "Live list · bot · Telegram", extra: "Case 2 to follow" },
   { cat: "Stock", name: "Trend continuation Up", side: "BUY", entry: "First candle open = low (tolerance 0.15 %), price at least 1 % off the swing of the last 5 sessions; entry on the break of the first candle. Entries until 11:00.", sl: "Structure stop (shown in the SL column)", target: "Not applied in the list", where: "Intraday Stock Screening · Stock back test", status: "Live list · bot", extra: "" },
   { cat: "Stock", name: "Trend continuation Down", side: "SELL", entry: "First candle open = high (tolerance 0.15 %), price at least 1 % off the swing of the last 5 sessions; entry on the break of the first candle. Entries until 11:00.", sl: "Structure stop (shown in the SL column)", target: "Not applied in the list", where: "Intraday Stock Screening · Stock back test", status: "Live list · bot", extra: "" },
   // ---- 3. Independent strategies (Strategy Back Test page only: no bot, no alert, no order) ----
@@ -16938,21 +18190,29 @@ function AdminStrategies() {
   const list = ALL_STRATEGIES.filter((x) => (cat === "All" || x.cat === cat) && (!ql || Object.values(x).join(" ").toLowerCase().includes(ql)));
   const [xlBusy, setXlBusy] = useState(false);
   const [xlErr, setXlErr] = useState("");
-  const off = useStratOff();
+  const offAll = useStratOff();
+  const off = STRAT_OFF;
+  void offAll;
   const [actErr, setActErr] = useState("");
   async function setActive(names, active) {
     setActErr("");
-    try {
-      const d = await api("/api/admin/strategies/active", { method: "POST", body: JSON.stringify({ names, active }) });
-      STRAT_OFF = Object.fromEntries(Object.entries(d.active || {}).filter(([, v]) => v === false).map(([k]) => [k, true]));
-      stratSubs.forEach((f) => f(STRAT_OFF));
-    } catch (e) { setActErr(e.message); }
+    try { takeStratState(await api("/api/admin/strategies/active", { method: "POST", body: JSON.stringify({ names, active }) })); }
+    catch (e) { setActErr(e.message); }
   }
+  async function setGroups(name, groups) {
+    setActErr("");
+    try { takeStratState(await api("/api/admin/strategies/groups", { method: "POST", body: JSON.stringify({ name, groups }) })); }
+    catch (e) { setActErr(e.message); }
+  }
+  const toggleGroup = (name, key, on) => {
+    const cur = stratGroups(name);
+    setGroups(name, on ? [...new Set([...cur, key])] : cur.filter((k) => k !== key));
+  };
   const nOn = list.filter((x) => !off[x.name]).length;
   async function downloadXl() {
     setXlBusy(true); setXlErr("");
     try {
-      const res = await fetch(API_BASE + "/api/admin/strategies/export", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rows: list }) });
+      const res = await fetch(API_BASE + "/api/admin/strategies/export", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rows: list.map((x) => ({ ...x, active: STRAT_OFF[x.name] ? "INACTIVE" : "ACTIVE", applies: stratGroups(x.name).map((k) => STRAT_GROUP_LABEL[k]).join(", ") || "none" })) }) });
       if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || `Download failed (${res.status})`); }
       const url = URL.createObjectURL(await res.blob());
       const a = document.createElement("a");
@@ -16980,14 +18240,14 @@ function AdminStrategies() {
       </div>
       <div className="wl-meta" style={{ marginBottom: 6 }}>All strategies of the app in one table: 1. Index (Intraday index Trading + Index back test), 2. Stock (Intraday Stock Screening + Stock back test), 3. Independent strategy (Strategy Back Test page).</div>
       <div className="sr-scroll" style={{ maxHeight: 640 }}>
-        <table className="sr-table gt-bordered" data-testid="strat-table">
+        <table className="sr-table gt-bordered strat-table" data-testid="strat-table">
           <thead><tr><th>#</th>
             <th style={{ whiteSpace: "nowrap" }} title="Tick / untick all the strategies shown">
               <label style={{ display: "inline-flex", gap: 5, alignItems: "center", cursor: "pointer" }}>
                 <input type="checkbox" checked={list.length > 0 && nOn === list.length} ref={(el) => { if (el) el.indeterminate = nOn > 0 && nOn < list.length; }} onChange={(e) => setActive(list.map((x) => x.name), e.target.checked)} data-testid="strat-head-active" />Active
               </label>
             </th>
-            <th>Category</th><th style={{ textAlign: "left" }}>Strategy</th><th>Side</th><th style={{ textAlign: "left" }}>Entry</th><th style={{ textAlign: "left" }}>Stop-loss</th><th style={{ textAlign: "left" }}>Target</th><th style={{ textAlign: "left" }}>Where it runs</th><th>Status</th><th style={{ textAlign: "left" }}>Notes</th></tr></thead>
+            <th>Category</th><th style={{ textAlign: "left" }}>Strategy</th><th style={{ textAlign: "left" }} title="Which instrument groups this strategy may trade. Unticked group = no entry, alert or trade there (open trades are still managed).">Applies to</th><th>Side</th><th style={{ textAlign: "left" }}>Entry</th><th style={{ textAlign: "left" }}>Stop-loss</th><th style={{ textAlign: "left" }}>Target</th><th style={{ textAlign: "left" }}>Where it runs</th><th>Status</th><th style={{ textAlign: "left" }}>Notes</th></tr></thead>
           <tbody>
             {list.map((x, i) => (
               <tr key={x.cat + x.name} data-testid="strat-row" data-cat={x.cat} data-active={off[x.name] ? "0" : "1"} style={{ opacity: off[x.name] ? 0.55 : 1, background: /SELL/.test(x.side) && !/BUY/.test(x.side) ? "rgba(220,38,38,0.08)" : /BUY/.test(x.side) && !/SELL/.test(x.side) ? "rgba(22,163,74,0.08)" : undefined }}>
@@ -17000,6 +18260,21 @@ function AdminStrategies() {
                 </td>
                 <td><b>{x.cat === "Independent" ? "Independent strategy" : x.cat}</b></td>
                 <td style={{ textAlign: "left", fontWeight: 700 }}>{x.name}</td>
+                <td style={{ textAlign: "left", fontSize: 11.5, minWidth: 330, whiteSpace: "nowrap" }} data-testid={"strat-applies-" + i}>
+                  {STRAT_GROUP_TREE.map((g) => (
+                    <div key={g.seg} style={{ marginBottom: 3 }}>
+                      <b style={{ fontSize: 10.5, opacity: 0.8 }}>{g.seg}</b>
+                      <div style={{ display: "flex", flexWrap: "nowrap", gap: "2px 10px", paddingLeft: 6 }}>
+                        {g.items.map(([k, l]) => (
+                          <label key={k} style={{ display: "inline-flex", gap: 4, alignItems: "center", cursor: "pointer" }} title={STRAT_GROUP_LABEL[k]}>
+                            <input type="checkbox" checked={stratGroups(x.name).includes(k)} onChange={(e) => toggleGroup(x.name, k, e.target.checked)} data-testid={`strat-grp-${i}-${k}`} />{l}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {stratGroups(x.name).length === 0 && <span className="neg" style={{ fontSize: 10.5 }}>no group - never trades</span>}
+                </td>
                 <td className={/SELL/.test(x.side) && !/BUY/.test(x.side) ? "neg" : /BUY/.test(x.side) && !/SELL/.test(x.side) ? "pos" : ""} style={{ fontWeight: 700 }}>{x.side}</td>
                 <td style={{ textAlign: "left", fontSize: 12, minWidth: 260 }}>{x.entry}</td>
                 <td style={{ textAlign: "left", fontSize: 12, minWidth: 160 }}>{x.sl}</td>
@@ -17009,7 +18284,7 @@ function AdminStrategies() {
                 <td style={{ textAlign: "left", fontSize: 11, minWidth: 160 }}>{x.extra}</td>
               </tr>
             ))}
-            {list.length === 0 && <tr><td colSpan={10} className="pos-empty">No strategy matches.</td></tr>}
+            {list.length === 0 && <tr><td colSpan={12} className="pos-empty">No strategy matches.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -17730,12 +19005,14 @@ export default function TradingPortal() {
   const [azSeen, setAzSeen] = useState(false);   // the Stock Analyzer stays mounted after the first visit (keeps the last report)
   const [azOpen, setAzOpen] = useState(null);     // {sym, n}: open this stock in the analyzer (home ticker click)
   const openAnalyzer = useCallback((sym) => { setAzOpen({ sym, n: Date.now() }); setView("analyzer"); }, []);
+  const [intraReq, setIntraReq] = useState(null);  // {sym, name, n}: Stock Analyzer "Intraday view" -> show it on Intraday Stock Screening
+  const openIntraday = useCallback((sym, name) => { setIntraReq({ sym, name, n: Date.now() }); setForex(false); setPage("dashboard"); setView("app"); }, []);
   useEffect(() => { if (view === "analyzer") setAzSeen(true); }, [view]);
   const [sessionInfo, setSessionInfoRaw] = useState(null);
   const setSessionInfo = useCallback((v) => { if (v) setTabFlag("broker", true); else setTabFlag("broker", false); setSessionInfoRaw(v); }, []);
   const [forex, setForex] = useState(false);          // the Forex (MetaTrader 5) page
   setActiveBroker(sessionInfo && sessionInfo.broker); // every label in the pages follows the connected broker
-  const [page, setPageRaw] = useState(() => { try { const p = window.sessionStorage.getItem("tab:page"); return ["dashboard", "bot", "idx", "sim", "stkbt", "strbt"].includes(p) ? p : "dashboard"; } catch (_e) { return "dashboard"; } });
+  const [page, setPageRaw] = useState(() => { try { const p = window.sessionStorage.getItem("tab:page"); return ["dashboard", "bot", "idx", "sim", "stkbt", "strbt", "smcm"].includes(p) ? p : "dashboard"; } catch (_e) { return "dashboard"; } });
   const setPage = useCallback((p) => { setPageRaw(p); try { window.sessionStorage.setItem("tab:page", p); } catch (_e) { /* ignore */ } }, []);   // a reload stays on the same page
 
   useEffect(() => {
@@ -17801,7 +19078,7 @@ export default function TradingPortal() {
   const idxMenuNode = (
     <>
       <IndexMenu onOpenBot={() => setPage("bot")} onOpenIdx={() => setPage("idx")} />
-      {authUser?.role === "admin" && <BackTestMenu onOpenStock={() => setPage("stkbt")} onOpenIndex={() => setPage("sim")} onOpenStrategy={() => setPage("strbt")} />}
+      {authUser?.role === "admin" && <BackTestMenu onOpenStock={() => setPage("stkbt")} onOpenIndex={() => setPage("sim")} onOpenStrategy={() => setPage("strbt")} onOpenSmc={() => setPage("smcm")} />}
     </>
   );
   const [simSeen, setSimSeen] = useState(false);
@@ -18323,6 +19600,7 @@ export default function TradingPortal() {
         .guard-popup-line.warn { background: #fffbeb; }
         .guard-lock-banner { background: #dc2626; color: #fff; padding: 10px 14px; font-weight: 600; font-size: 14px; }
         .gap-trade-list thead th { position: sticky; top: 0; background: var(--panel, #fff); z-index: 1; }
+        .strat-table thead th { position: sticky; top: 0; z-index: 3; background: var(--panel-2, #f5f3ff); box-shadow: 0 1px 0 var(--line); }
         .info-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line, #cbd5e1); background: transparent; color: inherit; cursor: pointer; padding: 0; }
         .gap-trade-list { margin-bottom: 14px; }
         .grp-btns { display: inline-flex; gap: 4px; }
@@ -18479,6 +19757,15 @@ export default function TradingPortal() {
         .quad-select { border: 1px solid #c4b5fd; border-radius: 6px; background: #ffffff; color: var(--ink); font-size: 11px; padding: 2px 4px; font-family: var(--font-mono); }
         .quad-price { font-family: var(--font-mono); font-weight: 700; font-size: 15px; }
         .quad-body { position: relative; min-width: 0; }
+        .quad-body > svg { position: relative; z-index: 1; pointer-events: none; }   /* the chart is drawn OVER the OI change box (its lines and labels stay readable); clicks pass through to the box */
+        .quad-oichg { position: absolute; top: 22px; right: 54px; z-index: 0; background: rgba(128,128,128,0.10); border: 1px solid rgba(128,128,128,0.35); border-radius: 8px; padding: 3px 5px 3px; cursor: default; --oichg-halo: #ffffff; }
+        [data-theme="ai-dark"] .quad-oichg { --oichg-halo: #0b0a1f; }
+        .quad-oichg-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--ink, #334155); }
+        .quad-oichg-head select { font-size: 10px; padding: 0 2px; border: 1px solid rgba(128,128,128,0.5); border-radius: 4px; background: transparent; color: inherit; }
+        .quad-oichg-legend { font-size: 9px; color: var(--ink-dim, #475569); line-height: 14px; }
+        .quad-oichg-legend > div { display: flex; align-items: center; gap: 3px; white-space: nowrap; }
+        .quad-oichg-legend .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-left: 4px; }
+        .quad-oichg-legend .sw:first-child { margin-left: 0; }
         .resize-grip { height: 14px; cursor: ns-resize; display: flex; align-items: center; justify-content: center; touch-action: none; margin-top: 2px; }
         .resize-grip span { width: 44px; height: 4px; border-radius: 2px; background: #c4b5fd; }
         .resize-grip:hover span { background: #6d28d9; }
@@ -19004,7 +20291,7 @@ export default function TradingPortal() {
           {view === "account" && <AccountPage onBack={() => setView("app")} />}
           {(view === "analyzer" || azSeen) && (
             <div style={{ display: view === "analyzer" ? "block" : "none" }}>
-              <StockAnalyzerPage onBack={() => setView("app")} isAdmin={authUser.role === "admin"} openReq={azOpen} />
+              <StockAnalyzerPage onBack={() => setView("app")} isAdmin={authUser.role === "admin"} openReq={azOpen} onIntraday={openIntraday} canIntraday={!!sessionInfo} />
             </div>
           )}
           {/* The trading pages stay mounted (just hidden) while you look at another page, so prices, the Telegram gap alerts and
@@ -19020,6 +20307,7 @@ export default function TradingPortal() {
                 {sessionInfo && page === "idx" && <IndexDashboardPage onBack={() => setPage("dashboard")} indexMenu={idxMenuNode} />}
                 {sessionInfo && authUser.role === "admin" && page === "stkbt" && <StockBackTestPage onBack={() => setPage("dashboard")} />}
                 {sessionInfo && authUser.role === "admin" && page === "strbt" && <StockBackTestPage variant="strategy" onBack={() => setPage("dashboard")} />}
+                {sessionInfo && authUser.role === "admin" && page === "smcm" && <SmcMasterPage onBack={() => setPage("dashboard")} />}
                 {sessionInfo && <div style={{ display: page === "dashboard" ? "block" : "none" }}>
                   <Dashboard
                     isAdmin={authUser.role === "admin"}
@@ -19030,7 +20318,9 @@ export default function TradingPortal() {
                     onOpenIdx={() => setPage("idx")}
                     onOpenStockBt={() => setPage("stkbt")}
                     onOpenStrBt={() => setPage("strbt")}
+                    onOpenSmc={() => setPage("smcm")}
                     onOpenAnalyzer={openAnalyzer}
+                    intraReq={intraReq}
                   />
                 </div>}
                 {((sessionInfo && page === "bot") || botSeen) && (

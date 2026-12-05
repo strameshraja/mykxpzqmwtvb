@@ -11,7 +11,7 @@ echo "== app folder: $APP   user: $ME"
 echo "== 1/7 system packages + India time zone (the 9:15 / 9:20 schedulers use the server clock)"
 sudo timedatectl set-timezone Asia/Kolkata
 sudo apt-get update -y
-sudo apt-get install -y python3 python3-venv python3-pip git sqlite3 nginx fonts-dejavu-core nodejs npm curl rsync cron
+sudo apt-get install -y python3 python3-venv python3-pip git sqlite3 nginx fonts-dejavu-core nodejs npm curl rsync cron nano
 
 echo "== 2/7 Python environment (MetaTrader5 is Windows-only and is skipped)"
 [ -d "$APP/.venv" ] || python3 -m venv "$APP/.venv"
@@ -22,6 +22,8 @@ if [ -f "$APP/requirements.txt" ]; then
 fi
 "$APP/.venv/bin/pip" install flask flask-cors python-dotenv requests pandas matplotlib pillow openpyxl reportlab \
   websocket-client breeze-connect cryptography || true
+[ -f "$APP/IndianStockMCP/requirements.txt" ] && grep -viE '^\s*(pytest|fastmcp)' "$APP/IndianStockMCP/requirements.txt" > /tmp/meridian-req2.txt \
+  && "$APP/.venv/bin/pip" install -r /tmp/meridian-req2.txt     # Stock Analyzer: yfinance, numpy ...
 "$APP/.venv/bin/pip" install neo-api-client || echo "   (Kotak neo-api-client did not install - only needed for Kotak Neo)"
 
 echo "== 3/7 .env (created once with a NEW secret key; fill in the rest yourself)"
@@ -78,9 +80,11 @@ if [ -f "$APP/app.db" ]; then sudo systemctl restart meridian; echo "   started"
 
 echo "== 7/7 daily database backup 02:30 IST (keeps 14 days in ~/backups)"
 sudo systemctl enable --now cron
-mkdir -p "$HOME/backups"
-CRON="30 2 * * * sqlite3 $APP/app.db \".backup '$HOME/backups/app-\$(date +\\%Y\\%m\\%d).db'\" && find $HOME/backups -name 'app-*.db' -mtime +14 -delete"
-( crontab -l 2>/dev/null | grep -v 'meridian-backup' ; echo "$CRON # meridian-backup" ) | crontab -
+printf '%s\n' '#!/bin/sh' "[ -f $APP/app.db ] || exit 0" "mkdir -p $HOME/backups" \
+  "sqlite3 $APP/app.db \".backup $HOME/backups/app-\$(date +%Y%m%d).db\"" \
+  "find $HOME/backups -name 'app-*.db' -mtime +14 -delete" > "$HOME/backup-db.sh"
+chmod +x "$HOME/backup-db.sh"
+( crontab -l 2>/dev/null | grep -v meridian-backup ; echo "30 2 * * * $HOME/backup-db.sh # meridian-backup" ) | crontab -
 
 echo
 echo "Done. Next:"

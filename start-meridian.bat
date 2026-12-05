@@ -5,7 +5,7 @@ set "WEB_DIR=C:\Users\LENOVO\meridian"
 set "TUNNEL_NAME=meridian"
 
 set "PYCMD=python app.py"
-set "TUNCMD=& '%APP_DIR%\cloudflared.exe.exe' tunnel run %TUNNEL_NAME%"
+set "TUNCMD=& '%APP_DIR%\cloudflared.exe.exe' tunnel --protocol http2 --edge-ip-version 4 --retries 10 run %TUNNEL_NAME%"
 
 where wt >nul 2>nul
 if %errorlevel%==0 (
